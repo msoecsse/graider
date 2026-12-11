@@ -3,6 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { updateGradingStudentRepository } from "../../../src/grading/grading-student-repository-update.js";
+import { parse, stringify } from "yaml";
+import { rawManifestSchema } from "../../../src/manifest/manifest-loader.js";
 
 const roots: string[] = [];
 const COMMIT_SHA_LENGTH = 40;
@@ -77,6 +79,39 @@ it.each([1, 2] as const)(
             : "https://github.com/example-org/27s1-se2030-lab04-seanjones.git"
       }
     });
+  }
+);
+
+it.each([1, 2] as const)(
+  "refuses contradictory v%s mappings before pulling or writing grading state",
+  async (version) => {
+    const f = fixture(version);
+    if (version === 2) {
+      const mapping = f.v2Manifest.student_mappings[0];
+      if (mapping === undefined) throw new Error("Expected student mapping.");
+      mapping.repository_name = "incorrect-repository";
+      fs.writeFileSync(f.manifestFile, stringify(f.v2Manifest));
+    } else {
+      const value = rawManifestSchema.parse(
+        parse(fs.readFileSync(f.manifestFile, "utf8")) as unknown
+      );
+      const record = value.repositories[0];
+      if (record === undefined) throw new Error("Expected student record.");
+      value.repositories.push({
+        ...record,
+        repository: {
+          ...record.repository,
+          name: "incorrect-repository",
+          full_name: "example-org/incorrect-repository"
+        }
+      });
+      fs.writeFileSync(f.manifestFile, stringify(value));
+    }
+    expect((await updateGradingStudentRepository(f.request, f.workspace)).status).toBe(
+      "submission_changed"
+    );
+    expect(f.workspace.pullUpstream).not.toHaveBeenCalled();
+    expect(fs.existsSync(path.join(f.root, ".graider/grading"))).toBe(false);
   }
 );
 

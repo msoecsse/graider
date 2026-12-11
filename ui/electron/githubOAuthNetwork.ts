@@ -2,7 +2,7 @@ import { createGithubOrganizationNetwork } from "./githubOrganizations.js";
 import { provideGithubClient, type GithubClientProvider } from "./githubClientProvider.js";
 import { GithubOAuthError } from "./githubOAuthCallback.js";
 export const GITHUB_OAUTH_CLIENT_ID = "Ov23lilUrjxhcDiX2RBq";
-export const GITHUB_OAUTH_SCOPES: readonly string[] = ["read:org", "repo"];
+export const GITHUB_OAUTH_SCOPES: readonly string[] = ["read:org", "repo", "workflow"];
 const NETWORK_TIMEOUT_MS = 30_000;
 export interface OAuthExchange {
   readonly code: string;

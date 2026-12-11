@@ -810,8 +810,11 @@ export class ManagedCourseMutationGuard {
         assertCurrent();
       };
       await validateLegacy();
-      const readAssignmentApplyState = async () => {
-        const assignment = request?.fields.assignmentFile;
+      const readAssignmentEvidence = async <T>(
+        read: (root: string, manifestPath: string) => T,
+        unavailable: T,
+        assignment: unknown = request?.fields.assignmentFile
+      ): Promise<T> => {
         const match =
           typeof assignment === "string" && !assignment.includes("..")
             ? assignment
@@ -820,17 +823,17 @@ export class ManagedCourseMutationGuard {
                   /^terms\/(\d{2}s[123])\/assignments\/([A-Za-z0-9][A-Za-z0-9._-]*)\/assignment\.yml$/u
                 )
             : null;
-        if (!match) return "unknown" as const;
+        if (!match) return unavailable;
         try {
           // Cached metadata identity checks alone cannot authorize untracked runtime files.
           // Require the same revision and faculty metadata as local grading, without GitHub.
           await validateLegacy(true);
-          const state = loadMetadata().readAssignmentApplyState(
+          const evidence = read(
             folder.path,
             path.join(folder.path, "terms", match[1], "manifests", match[2], "manifest.yml")
           );
           await validateLegacy(true);
-          return state;
+          return evidence;
         } catch (error) {
           assertCurrent();
           if (
@@ -841,10 +844,27 @@ export class ManagedCourseMutationGuard {
               "operational_source_unsafe"
             ].includes(error.result.reason)
           )
-            return "unknown" as const;
+            return unavailable;
           throw error;
         }
       };
+      const readAssignmentApplySummary = (assignmentFile?: string) =>
+        readAssignmentEvidence(
+          loadMetadata().readAssignmentApplySummary,
+          { status: "unknown" },
+          assignmentFile ?? request?.fields.assignmentFile
+        );
+      const readAssignmentRepositoryMappings = () =>
+        readAssignmentEvidence(loadMetadata().readAssignmentRepositoryMappings, {
+          manifestStatus: "unavailable" as const,
+          mappings: [],
+          diagnostics: [
+            {
+              message:
+                "Repository links could not be verified against the cached course revision. Refresh courses and review the registered source before generating the access page."
+            }
+          ]
+        });
       const revalidateLocal = async () => {
         assertCurrent();
         // Independent cache/source inspections retain all checks while overlapping
@@ -892,8 +912,14 @@ export class ManagedCourseMutationGuard {
             : { mode: "local_read" as const }),
         managed: !legacy || cachedLegacyMetadata,
         ...(cachedLegacyMetadata ? { cachedLegacyMetadata: true as const } : {}),
-        ...(cachedLegacyMetadata && request?.channel === IPC_CHANNELS.getAssignmentDetail
-          ? { readAssignmentApplyState }
+        ...(cachedLegacyMetadata &&
+        (request?.channel === IPC_CHANNELS.getAssignmentDetail ||
+          request?.channel === IPC_CHANNELS.refreshCourseDisplay)
+          ? { readAssignmentApplySummary }
+          : {}),
+        ...(cachedLegacyMetadata &&
+        request?.channel === IPC_CHANNELS.getStudentRepositoryAccessPageStatus
+          ? { readAssignmentRepositoryMappings }
           : {}),
         cachedCommit: local.commit,
         operationalCommit: local.commit,

@@ -17,6 +17,7 @@ import type {
   DashboardJsonResponse
 } from "./ipc.js";
 import { GITHUB_TOKEN_ENV_NAME, resolveGithubToken } from "./tokenResolver.js";
+import { managedCourseOperation } from "./managedCourseOperationContext.js";
 
 export const MAX_COMMAND_OUTPUT_SNIPPET_LENGTH = 4000;
 
@@ -203,6 +204,52 @@ const parseDashboardJson = (stdout: string): DashboardJsonResponse | null => {
   }
 };
 
+const withLocalAssignmentLifecycle = async (
+  dashboard: DashboardJsonResponse
+): Promise<DashboardJsonResponse> => {
+  const operation = managedCourseOperation.getStore();
+  const read = operation?.mode === "local_read" ? operation.readAssignmentApplySummary : undefined;
+  if (!read) return dashboard;
+  // Assignments appear in both lists; inspect each manifest once in this read invocation.
+  const summaries = new Map<string, Promise<string>>();
+  const assignments = async (value: unknown): Promise<unknown[]> =>
+    await Promise.all(
+      (Array.isArray(value) ? value : []).map(async (assignment: unknown) => {
+        if (!isRecord(assignment) || typeof assignment.assignmentFile !== "string")
+          return assignment;
+        const file = assignment.assignmentFile;
+        const pending = summaries.get(file) ?? read(file).then((summary) => summary.status);
+        summaries.set(file, pending);
+        const applyState = await pending;
+        return {
+          ...assignment,
+          applyState,
+          needsAttention: assignment.needsAttention === true || applyState === "partially_applied"
+        };
+      })
+    );
+  return {
+    ...dashboard,
+    cards: await Promise.all(
+      dashboard.cards.map(async (card) => {
+        if (!isRecord(card)) return card;
+        const [all, recent] = await Promise.all([
+          assignments(card.assignments),
+          assignments(card.recentAssignments)
+        ]);
+        return {
+          ...card,
+          assignments: all,
+          recentAssignments: recent,
+          needsAttention:
+            card.needsAttention === true ||
+            all.some((assignment) => isRecord(assignment) && assignment.needsAttention === true)
+        };
+      })
+    )
+  };
+};
+
 export const runDashboardCommand = async ({
   courseFolder,
   token,
@@ -241,7 +288,7 @@ export const runDashboardCommand = async ({
       courseFolderId: courseFolder.id,
       courseFolderPath: courseFolder.path,
       status: getDashboardResultStatus(result.exitCode, dashboard),
-      dashboard,
+      dashboard: await withLocalAssignmentLifecycle(dashboard),
       error: null
     };
   }

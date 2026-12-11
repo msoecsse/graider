@@ -383,6 +383,7 @@ export const createGradingStudentReportPublicationService = (
     if (mode === "preview")
       return { status: "success", studentId: prepared.studentId, html: rendered.html, warnings };
 
+    let remoteReportPublished = false;
     try {
       let prewriteFailure: Exclude<RevalidationResult, { readonly status: "success" }> | undefined;
       const published = await backend.publishRenderedGradingStudentReport(
@@ -417,6 +418,7 @@ export const createGradingStudentReportPublicationService = (
           remoteReportPublished: false
         };
       if (published.status !== "published") return published;
+      remoteReportPublished = true;
 
       const finalHead = await readHead(localRepository.localPath);
       if (finalHead.status !== "success")
@@ -454,7 +456,15 @@ export const createGradingStudentReportPublicationService = (
         warnings
       };
     } catch {
-      return { status: "report_publish_failed" };
+      return remoteReportPublished
+        ? {
+            status: "publication_state_record_failed",
+            studentId: prepared.studentId,
+            reportPath: prepared.reportPath,
+            remoteReportPublished: true,
+            warnings
+          }
+        : { status: "report_publish_failed" };
     }
   };
 };

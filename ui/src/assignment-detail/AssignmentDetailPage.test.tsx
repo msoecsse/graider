@@ -9,7 +9,10 @@ import type {
   AssignmentGradingLifecycleResult,
   AssignmentRepositoryDownloadResult,
   AssignmentTemplateSyncAvailability,
-  GraiderUIApi
+  GraiderUIApi,
+  TemplateWorkflowResult,
+  TemplateWorkflowSavePreview,
+  TemplateWorkflowSaveResult
 } from "../../electron/ipc";
 import { createDefaultAssignmentGradingLifecycle } from "../test/pageFixtures";
 import { AssignmentDetailPage } from "./AssignmentDetailPage";
@@ -910,13 +913,28 @@ describe("AssignmentDetailPage", () => {
   it("keeps partial Apply incomplete and offers recovery after reopening the assignment", async () => {
     const onPreviewApply = vi.fn();
     mockGraiderUI({
-      getAssignmentDetail: vi
-        .fn()
-        .mockResolvedValue(
-          createAssignmentDetailResult(
-            createAssignmentDetailJson({ applyState: { status: "partially_applied" } })
-          )
+      getAssignmentDetail: vi.fn().mockResolvedValue(
+        createAssignmentDetailResult(
+          createAssignmentDetailJson({
+            applyState: {
+              status: "partially_applied",
+              savedDiagnostics: [
+                {
+                  code: "github_permission_denied",
+                  severity: "error",
+                  message: "Last recorded failed operation: verify_repository_baseline.",
+                  context: {
+                    operationType: "verify_repository_baseline",
+                    repositoryName: "course-lab-student1",
+                    statusCode: 403,
+                    remediation: "Review Faculty settings before Preview Apply."
+                  }
+                }
+              ]
+            }
+          })
         )
+      )
     });
     renderAssignmentDetailPage({ onPreviewApply });
     fireEvent.click(await screen.findByRole("button", { name: "Finish Apply" }));
@@ -927,7 +945,37 @@ describe("AssignmentDetailPage", () => {
     expect(screen.getByText("Setup requires attention")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Continue grading" })).toBeNull();
     expect(onPreviewApply).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Review saved Apply failures" }));
+    expect(
+      screen.getByRole("heading", { name: "Saved Apply failures — awaiting re-verification" })
+    ).toBeVisible();
+    expect(screen.getByText("Saved Apply failures — awaiting re-verification")).toBeInTheDocument();
+    expect(screen.getByText("course-lab-student1")).toBeInTheDocument();
+    expect(screen.getByText("403")).toBeInTheDocument();
+    expect(screen.getByText("Review Faculty settings before Preview Apply.")).toBeInTheDocument();
   });
+
+  it.each([undefined, null, { message: "unsafe saved evidence" }])(
+    "explains unavailable saved failure details for absent or malformed evidence %s",
+    async (savedDiagnostics) => {
+      mockGraiderUI({
+        getAssignmentDetail: vi.fn().mockResolvedValue(
+          createAssignmentDetailResult(
+            createAssignmentDetailJson({
+              applyState: { status: "partially_applied", savedDiagnostics }
+            })
+          )
+        )
+      });
+      renderAssignmentDetailPage();
+      fireEvent.click(await screen.findByRole("button", { name: "Review saved Apply failures" }));
+      expect(screen.getByText(/Saved Apply failure details are unavailable/u)).toBeVisible();
+      expect(screen.queryByText("unsafe saved evidence")).toBeNull();
+      expect(
+        screen.queryByRole("heading", { name: "Saved Apply failures — awaiting re-verification" })
+      ).toBeNull();
+    }
+  );
 
   it("treats partially applied assignments as eligible for template-sync preparation", async () => {
     const prepareAssignmentTemplateSync = vi.fn().mockResolvedValue({
@@ -1254,6 +1302,107 @@ describe("AssignmentDetailPage", () => {
     expect(screen.getByText("s003", { selector: "td" })).toBeInTheDocument();
   });
 
+  it.each(["success", "rejection"] as const)(
+    "ignores template-sync execution %s after switching assignments",
+    async (outcome) => {
+      let finish: () => void = () => undefined;
+      const pending = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      const executeAssignmentTemplateSync = vi.fn(async () => {
+        await pending;
+        if (outcome === "rejection") throw new Error("Old assignment failed");
+        return {
+          status: "success" as const,
+          outcomes: [{ studentId: "old-assignment-student", status: "updated" as const }]
+        };
+      });
+      const api = mockAppliedGraiderUI({
+        prepareAssignmentTemplateSync: vi.fn().mockResolvedValue({
+          available: true,
+          repositoryCount: 1,
+          templateRepository: "graider-sandbox/csc1120L2Template",
+          recordedTemplateRevision: "recorded-revision"
+        }),
+        executeAssignmentTemplateSync
+      });
+      const props = {
+        onPreviewApply: vi.fn(),
+        onPreviewGrade: vi.fn(),
+        onViewFacultyReport: vi.fn(),
+        onViewGradeStatus: vi.fn()
+      };
+      const view = renderAssignmentDetailPage(props);
+      const action = await screen.findByRole("button", { name: "Update Student Repositories" });
+      await waitFor(() => expect(action).toBeEnabled());
+      fireEvent.click(action);
+      const dialog = screen.getByRole("dialog", { name: "Update Student Repositories" });
+      fireEvent.click(
+        within(dialog).getByLabelText(
+          "I understand this will update student repositories or create pull requests."
+        )
+      );
+      fireEvent.change(within(dialog).getByRole("textbox", { name: /Type Lab 02 to confirm/u }), {
+        target: { value: "Lab 02" }
+      });
+      fireEvent.click(within(dialog).getByRole("button", { name: "Update repositories" }));
+      expect(executeAssignmentTemplateSync).toHaveBeenCalledExactlyOnceWith({
+        courseFolderId: SELECTION.courseFolderId,
+        courseFolderPath: SELECTION.courseFolderPath,
+        assignmentFile: SELECTION.assignmentFile,
+        confirmed: true
+      });
+      const selection = {
+        ...SELECTION,
+        assignmentFile: "terms/27s1/assignments/lab03/assignment.yml",
+        assignmentSlug: "lab03",
+        assignmentTitle: "Lab 03"
+      };
+      vi.mocked(api.getAssignmentDetail).mockResolvedValue(
+        createAssignmentDetailResult(
+          createAssignmentDetailJson({
+            assignment: {
+              slug: "lab03",
+              title: "Lab 03",
+              type: "individual",
+              status: "active",
+              file: selection.assignmentFile
+            },
+            applyState: { status: "applied" }
+          }),
+          { assignmentFile: selection.assignmentFile }
+        )
+      );
+      view.rerender(<AssignmentDetailPage {...props} selection={selection} />);
+      await screen.findByRole("heading", { name: "Lab 03", level: 1 });
+      await waitFor(() => expect(api.prepareAssignmentTemplateSync).toHaveBeenCalledTimes(2));
+      const progress = vi.mocked(api.onAssignmentTemplateSyncProgress).mock.calls[0]?.[0];
+      act(() =>
+        progress?.({
+          current: 1,
+          total: 1,
+          studentId: "old-assignment-student",
+          repository: "old/repository"
+        })
+      );
+      expect(screen.queryByText("Updating student repositories")).toBeNull();
+      expect(screen.queryByText(/old-assignment-student/u)).toBeNull();
+      expect(screen.getByRole("button", { name: "Update Student Repositories" })).toBeDisabled();
+      await act(async () => {
+        finish();
+        await pending;
+      });
+      expect(screen.queryByLabelText("Template update results")).toBeNull();
+      expect(screen.queryByText("Student repositories updated.")).toBeNull();
+      expect(
+        screen.queryByText(
+          "Unable to update student repositories. Check GitHub access and try again."
+        )
+      ).toBeNull();
+      expect(screen.getByRole("button", { name: "Update Student Repositories" })).toBeEnabled();
+    }
+  );
+
   it("requires confirmation before deleting the local assignment and returns to the dashboard", async () => {
     const deleteAssignment = vi.fn().mockResolvedValue({
       status: "success",
@@ -1300,7 +1449,7 @@ describe("AssignmentDetailPage", () => {
     fireEvent.click(await screen.findByRole("button", { name: "View workflow" }));
     await waitFor(() => expect(getTemplateWorkflow).toHaveBeenCalledTimes(1));
     expect(await screen.findByLabelText("Grade workflow draft")).toHaveValue("name: Grade\n");
-    expect(screen.getByText(/Workflow changes are not saved/u)).toBeInTheDocument();
+    expect(screen.getByText(/Preview and confirm changes/u)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /save workflow|push workflow/u })).toBeNull();
   });
 
@@ -1813,6 +1962,479 @@ describe("AssignmentDetailPage", () => {
     expect(await screen.findByRole("status")).toHaveTextContent("commit-sha");
   });
 
+  const mockWorkflowEditor = (initialStatus: "missing" | "success" = "success") => {
+    let remote: TemplateWorkflowResult = {
+      status: initialStatus,
+      repository: "graider-sandbox/csc1120L2Template",
+      branch: "main",
+      path: ".github/workflows/grade.yml",
+      content: initialStatus === "missing" ? null : "name: Grade\n",
+      sha: initialStatus === "missing" ? null : "initial-blob-sha",
+      diagnostics: []
+    };
+    const previewTemplateWorkflowSave = vi
+      .fn<NonNullable<GraiderUIApi["previewTemplateWorkflowSave"]>>()
+      .mockImplementation(async (request) => ({
+        status: request.loadedSha === remote.sha ? "ready" : "conflict",
+        operation: remote.status === "missing" ? "create" : "update",
+        repository: remote.repository,
+        branch: remote.branch,
+        path: remote.path,
+        commitMessage: "Update grading workflow for lab02",
+        diagnostics: []
+      }));
+    const saveTemplateWorkflow = vi
+      .fn<NonNullable<GraiderUIApi["saveTemplateWorkflow"]>>()
+      .mockImplementation(async (request) => {
+        const preview = await previewTemplateWorkflowSave(request);
+        if (preview.status === "ready" && request.confirmed) {
+          remote = {
+            ...remote,
+            status: "success",
+            content: request.content,
+            sha: `blob-for-${request.content}`
+          };
+        }
+        return {
+          ...preview,
+          status: preview.status === "ready" ? "success" : preview.status,
+          commitSha: "commit-sha",
+          commitUrl: null
+        };
+      });
+    const getTemplateWorkflow = vi.fn().mockImplementation(async () => remote);
+    mockGraiderUI({ getTemplateWorkflow, previewTemplateWorkflowSave, saveTemplateWorkflow });
+    const view = renderAssignmentDetailPage();
+    return { getTemplateWorkflow, previewTemplateWorkflowSave, saveTemplateWorkflow, view };
+  };
+
+  const deferredWorkflowPreview = () => {
+    let resolve!: (value: TemplateWorkflowSavePreview) => void;
+    let reject!: (reason: Error) => void;
+    const promise = new Promise<TemplateWorkflowSavePreview>((resolvePromise, rejectPromise) => {
+      resolve = resolvePromise;
+      reject = rejectPromise;
+    });
+    return { promise, resolve, reject };
+  };
+
+  const readyWorkflowPreview: TemplateWorkflowSavePreview = {
+    status: "ready",
+    operation: "update",
+    repository: "graider-sandbox/csc1120L2Template",
+    branch: "main",
+    path: ".github/workflows/grade.yml",
+    commitMessage: "Update grading workflow for lab02",
+    diagnostics: []
+  };
+
+  const beginWorkflowPreview = async (initialStatus: "missing" | "success" = "success") => {
+    const api = mockWorkflowEditor(initialStatus);
+    fireEvent.click(await screen.findByRole("button", { name: "View workflow" }));
+    const draft = await screen.findByLabelText("Grade workflow draft");
+    fireEvent.change(draft, { target: { value: "name: Previewed\n" } });
+    const pending = deferredWorkflowPreview();
+    api.previewTemplateWorkflowSave.mockReturnValueOnce(pending.promise);
+    fireEvent.click(screen.getByRole("button", { name: "Preview save" }));
+    return { ...api, pending, draft };
+  };
+
+  it.each(["missing", "success"] as const)(
+    "does not authorize a draft edited during a pending workflow preview starting from %s",
+    async (initialStatus) => {
+      const api = await beginWorkflowPreview(initialStatus);
+      fireEvent.change(api.draft, { target: { value: "name: Never previewed\n" } });
+      await act(async () => api.pending.resolve(readyWorkflowPreview));
+      expect(screen.getByRole("button", { name: "Confirm push" })).toBeDisabled();
+      fireEvent.click(screen.getByRole("button", { name: "Confirm push" }));
+      expect(api.saveTemplateWorkflow).not.toHaveBeenCalled();
+      expect(screen.queryByText("update ready")).toBeNull();
+    }
+  );
+
+  it("requires a new workflow preview after editing and restoring a pending draft", async () => {
+    const api = await beginWorkflowPreview();
+    fireEvent.change(api.draft, { target: { value: "name: Other\n" } });
+    fireEvent.change(api.draft, { target: { value: "name: Previewed\n" } });
+    await act(async () => api.pending.resolve(readyWorkflowPreview));
+    expect(screen.getByRole("button", { name: "Confirm push" })).toBeDisabled();
+  });
+
+  it("confirms the exact unchanged workflow preview request", async () => {
+    const api = await beginWorkflowPreview();
+    const request = api.previewTemplateWorkflowSave.mock.calls[0]?.[0];
+    await act(async () => api.pending.resolve(readyWorkflowPreview));
+    expect(screen.getByRole("button", { name: "Confirm push" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Confirm push" }));
+    await waitFor(() =>
+      expect(api.saveTemplateWorkflow).toHaveBeenCalledExactlyOnceWith({
+        ...request,
+        confirmed: true
+      })
+    );
+  });
+
+  it.each(["ready", "conflict", "rejected"] as const)(
+    "ignores an older %s workflow response after a newer preview succeeds",
+    async (olderStatus) => {
+      const api = await beginWorkflowPreview();
+      fireEvent.change(api.draft, { target: { value: "name: Latest\n" } });
+      fireEvent.click(screen.getByRole("button", { name: "Preview save" }));
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Confirm push" })).toBeEnabled()
+      );
+      await act(async () => {
+        if (olderStatus === "rejected") api.pending.reject(new Error("old preview failure"));
+        else
+          api.pending.resolve({
+            ...readyWorkflowPreview,
+            status: olderStatus,
+            commitMessage: "Old preview"
+          });
+      });
+      expect(screen.queryByText("Old preview")).toBeNull();
+      expect(screen.queryByText("Unable to preview the grade workflow save.")).toBeNull();
+      expect(screen.getByRole("button", { name: "Confirm push" })).toBeEnabled();
+      fireEvent.click(screen.getByRole("button", { name: "Confirm push" }));
+      await waitFor(() =>
+        expect(api.saveTemplateWorkflow).toHaveBeenCalledWith(
+          expect.objectContaining({ content: "name: Latest\n", confirmed: true })
+        )
+      );
+    }
+  );
+
+  it("invalidates a ready workflow preview while a replacement preview is pending", async () => {
+    const api = await beginWorkflowPreview();
+    await act(async () => api.pending.resolve(readyWorkflowPreview));
+    const replacement = deferredWorkflowPreview();
+    api.previewTemplateWorkflowSave.mockReturnValueOnce(replacement.promise);
+    fireEvent.click(screen.getByRole("button", { name: "Preview save" }));
+    expect(screen.getByRole("button", { name: "Confirm push" })).toBeDisabled();
+    await act(async () => replacement.resolve({ ...readyWorkflowPreview, status: "conflict" }));
+    expect(screen.getByRole("button", { name: "Confirm push" })).toBeDisabled();
+  });
+
+  it("does not accept an old ready workflow preview while the newer request is pending", async () => {
+    const api = await beginWorkflowPreview();
+    const latest = deferredWorkflowPreview();
+    api.previewTemplateWorkflowSave.mockReturnValueOnce(latest.promise);
+    fireEvent.click(screen.getByRole("button", { name: "Preview save" }));
+    await act(async () => api.pending.resolve(readyWorkflowPreview));
+    expect(screen.getByRole("button", { name: "Confirm push" })).toBeDisabled();
+    await act(async () => latest.resolve({ ...readyWorkflowPreview, status: "conflict" }));
+    expect(screen.getByRole("button", { name: "Confirm push" })).toBeDisabled();
+  });
+
+  it.each(["pending", "ready"] as const)(
+    "invalidates a %s workflow preview across selection changes and returning to the original selection",
+    async (stage) => {
+      const api = await beginWorkflowPreview();
+      if (stage === "ready") await act(async () => api.pending.resolve(readyWorkflowPreview));
+      const props = {
+        onPreviewApply: vi.fn(),
+        onPreviewGrade: vi.fn(),
+        onViewFacultyReport: vi.fn(),
+        onViewGradeStatus: vi.fn()
+      };
+      for (const selection of [
+        { ...SELECTION, assignmentFile: "terms/27s1/assignments/lab03/assignment.yml" },
+        { ...SELECTION, courseFolderId: "other-course" },
+        { ...SELECTION, courseFolderPath: "/courses/other-course" },
+        SELECTION
+      ]) {
+        api.view.rerender(<AssignmentDetailPage {...props} selection={selection} />);
+        await screen.findByRole("button", { name: "View workflow" });
+        const confirm = screen.queryByRole("button", { name: "Confirm push" });
+        if (confirm !== null) expect(confirm).toBeDisabled();
+      }
+      if (stage === "pending") await act(async () => api.pending.resolve(readyWorkflowPreview));
+      const confirm = screen.queryByRole("button", { name: "Confirm push" });
+      if (confirm !== null) expect(confirm).toBeDisabled();
+      expect(api.saveTemplateWorkflow).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("button", { name: "View workflow" }));
+      await screen.findByLabelText("Grade workflow draft");
+      expect(screen.getByRole("button", { name: "Confirm push" })).toBeDisabled();
+    }
+  );
+
+  it.each(
+    (["repository", "branch", "path", "enabled", "slug"] as const).flatMap((field) =>
+      (["pending", "ready"] as const).map((stage) => [field, stage] as const)
+    )
+  )(
+    "invalidates workflow preview when refreshed %s configuration changes while %s",
+    async (field, stage) => {
+      const api = await beginWorkflowPreview();
+      if (stage === "ready") await act(async () => api.pending.resolve(readyWorkflowPreview));
+      const changed = createAssignmentDetailJson();
+      const detail = createAssignmentDetailJson({
+        template: Object.assign({}, changed.template, {
+          ...(field === "repository" ? { repository: "org/other" } : {}),
+          ...(field === "branch" ? { branch: "other" } : {})
+        }),
+        grading: Object.assign({}, changed.grading, {
+          ...(field === "path" ? { workflow: ".github/workflows/other.yml" } : {}),
+          ...(field === "enabled" ? { enabled: false } : {})
+        }),
+        assignment: Object.assign({}, changed.assignment, field === "slug" ? { slug: "other" } : {})
+      });
+      vi.mocked(window.graiderUI.getAssignmentDetail).mockResolvedValueOnce(
+        createAssignmentDetailResult(detail)
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Refresh assignment detail" }));
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Refresh assignment detail" })).toBeEnabled()
+      );
+      if (stage === "pending") await act(async () => api.pending.resolve(readyWorkflowPreview));
+      const confirm = screen.queryByRole("button", { name: "Confirm push" });
+      if (confirm !== null) expect(confirm).toBeDisabled();
+      expect(api.saveTemplateWorkflow).not.toHaveBeenCalled();
+    }
+  );
+
+  it("invalidates a pending preview as soon as workflow baseline reload starts", async () => {
+    const api = await beginWorkflowPreview();
+    let resolveReload!: (value: TemplateWorkflowResult) => void;
+    api.getTemplateWorkflow.mockReturnValueOnce(
+      new Promise<TemplateWorkflowResult>((resolve) => {
+        resolveReload = resolve;
+      })
+    );
+    fireEvent.click(screen.getByRole("button", { name: "View workflow" }));
+    await act(async () => api.pending.resolve(readyWorkflowPreview));
+    expect(screen.getByRole("button", { name: "Confirm push" })).toBeDisabled();
+    await act(async () =>
+      resolveReload({
+        status: "success",
+        repository: readyWorkflowPreview.repository,
+        branch: "main",
+        path: readyWorkflowPreview.path,
+        content: "name: Previewed\n",
+        sha: "reloaded-blob",
+        diagnostics: []
+      })
+    );
+    expect(screen.getByRole("button", { name: "Confirm push" })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("Grade workflow draft"), {
+      target: { value: "name: After reload\n" }
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Preview save" }));
+    await waitFor(() =>
+      expect(api.previewTemplateWorkflowSave).toHaveBeenLastCalledWith(
+        expect.objectContaining({ loadedSha: "reloaded-blob" })
+      )
+    );
+    expect(api.saveTemplateWorkflow).not.toHaveBeenCalled();
+  });
+
+  it("does not refresh the current workflow from a push completed for a previous selection", async () => {
+    const api = await beginWorkflowPreview();
+    await act(async () => api.pending.resolve(readyWorkflowPreview));
+    let resolveSave!: (value: TemplateWorkflowSaveResult) => void;
+    api.saveTemplateWorkflow.mockReturnValueOnce(
+      new Promise<TemplateWorkflowSaveResult>((resolve) => {
+        resolveSave = resolve;
+      })
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Confirm push" }));
+    api.view.rerender(
+      <AssignmentDetailPage
+        selection={{ ...SELECTION, courseFolderId: "other-course" }}
+        onPreviewApply={vi.fn()}
+        onPreviewGrade={vi.fn()}
+        onViewFacultyReport={vi.fn()}
+        onViewGradeStatus={vi.fn()}
+      />
+    );
+    await screen.findByRole("button", { name: "View workflow" });
+    await act(async () =>
+      resolveSave({
+        ...readyWorkflowPreview,
+        status: "success",
+        commitSha: "old-course-commit",
+        commitUrl: null
+      })
+    );
+    expect(api.getTemplateWorkflow).toHaveBeenCalledTimes(1);
+    expect(screen.queryByLabelText("Grade workflow draft")).toBeNull();
+    expect(screen.queryByText(/old-course-commit/u)).toBeNull();
+  });
+
+  it.each(["missing", "success"] as const)(
+    "pushes two consecutive drafts using file blob SHAs starting from %s",
+    async (initialStatus) => {
+      const api = mockWorkflowEditor(initialStatus);
+      fireEvent.click(await screen.findByRole("button", { name: "View workflow" }));
+      const draft = await screen.findByLabelText("Grade workflow draft");
+      for (const content of ["name: First\n", "name: Second\n"]) {
+        fireEvent.change(draft, { target: { value: content } });
+        fireEvent.click(screen.getByRole("button", { name: "Preview save" }));
+        await waitFor(() =>
+          expect(screen.getByRole("button", { name: "Confirm push" })).toBeEnabled()
+        );
+        fireEvent.click(screen.getByRole("button", { name: "Confirm push" }));
+        expect(await screen.findByRole("status")).toHaveTextContent("Workflow pushed");
+      }
+      expect(api.saveTemplateWorkflow).toHaveBeenCalledTimes(2);
+      expect(api.saveTemplateWorkflow.mock.calls[0]?.[0]).toMatchObject({
+        loadedSha: initialStatus === "missing" ? null : "initial-blob-sha",
+        confirmed: true
+      });
+      expect(api.saveTemplateWorkflow.mock.calls[1]?.[0].loadedSha).toBe("blob-for-name: First\n");
+      expect(screen.getByLabelText("Grade workflow draft")).toHaveValue("name: Second\n");
+    }
+  );
+
+  it.each(["error", "auth_required", "conflict"] as const)(
+    "renders a failed workflow push (%s) and requires a new preview",
+    async (status) => {
+      const api = mockWorkflowEditor("missing");
+      const message = "Safe workflow write diagnostic.";
+      api.saveTemplateWorkflow.mockResolvedValue({
+        status,
+        operation: "create",
+        repository: "graider-sandbox/csc1120L2Template",
+        branch: "main",
+        path: ".github/workflows/grade.yml",
+        commitMessage: "Update grading workflow for lab02",
+        diagnostics: [{ message }],
+        commitSha: null,
+        commitUrl: null
+      });
+      fireEvent.click(await screen.findByRole("button", { name: "View workflow" }));
+      fireEvent.change(await screen.findByLabelText("Grade workflow draft"), {
+        target: { value: "name: New\n" }
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Preview save" }));
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Confirm push" })).toBeEnabled()
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Confirm push" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent(message);
+      expect(screen.queryByText(/Workflow pushed/u)).toBeNull();
+      expect(screen.getByLabelText("Grade workflow draft")).toHaveValue("name: New\n");
+      expect(screen.getByRole("button", { name: "Confirm push" })).toBeDisabled();
+    }
+  );
+
+  it.each(["preview", "push"] as const)(
+    "safely renders a rejected workflow %s request and preserves the draft",
+    async (stage) => {
+      const api = mockWorkflowEditor();
+      const failure = new Error("secret-token raw IPC error");
+      if (stage === "preview") api.previewTemplateWorkflowSave.mockRejectedValue(failure);
+      else api.saveTemplateWorkflow.mockRejectedValue(failure);
+      fireEvent.click(await screen.findByRole("button", { name: "View workflow" }));
+      fireEvent.change(await screen.findByLabelText("Grade workflow draft"), {
+        target: { value: "name: New\n" }
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Preview save" }));
+      if (stage === "push") {
+        await waitFor(() =>
+          expect(screen.getByRole("button", { name: "Confirm push" })).toBeEnabled()
+        );
+        fireEvent.click(screen.getByRole("button", { name: "Confirm push" }));
+      }
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        stage === "preview"
+          ? "Unable to preview the grade workflow save."
+          : "Unable to push the grade workflow."
+      );
+      expect(document.body).not.toHaveTextContent("secret-token");
+      expect(document.body).not.toHaveTextContent("raw IPC error");
+      expect(screen.getByLabelText("Grade workflow draft")).toHaveValue("name: New\n");
+      expect(screen.getByRole("button", { name: "Confirm push" })).toBeDisabled();
+    }
+  );
+
+  it("keeps push success distinct from a failed baseline refresh and blocks another push", async () => {
+    const api = mockWorkflowEditor();
+    fireEvent.click(await screen.findByRole("button", { name: "View workflow" }));
+    fireEvent.change(await screen.findByLabelText("Grade workflow draft"), {
+      target: { value: "name: Saved\n" }
+    });
+    api.getTemplateWorkflow.mockRejectedValueOnce(new Error("secret-token raw refresh error"));
+    fireEvent.click(screen.getByRole("button", { name: "Preview save" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Confirm push" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Confirm push" }));
+    expect(await screen.findByRole("status")).toHaveTextContent("Workflow pushed");
+    expect(screen.getByRole("alert")).toHaveTextContent("Unable to fetch the grade workflow.");
+    expect(screen.getByRole("button", { name: "Confirm push" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Preview save" })).toBeNull();
+    expect(document.body).not.toHaveTextContent("secret-token");
+  });
+
+  it.each(["created", "already_current"])(
+    "reports successful managed replacement %s and closes confirmation",
+    async (status) => {
+      const replaceTemplateManagedWorkflow = vi
+        .fn()
+        .mockResolvedValueOnce({
+          status: "ready",
+          preview: {
+            repository: { fullName: "graider-sandbox/csc1120L2Template", defaultBranch: "main" },
+            classification: "missing",
+            action: "create",
+            contentFingerprint: "preview-fingerprint"
+          }
+        })
+        .mockResolvedValueOnce({ status: "success", result: { workflow: { status } } });
+      mockGraiderUI({ replaceTemplateManagedWorkflow });
+      renderAssignmentDetailPage();
+      fireEvent.click(await screen.findByRole("button", { name: "Replace with Graider workflow" }));
+      const dialog = await screen.findByRole("dialog");
+      fireEvent.click(within(dialog).getByRole("checkbox"));
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "Confirm replace with Graider workflow" })
+      );
+      expect(await screen.findByRole("status")).toHaveTextContent(
+        status === "already_current"
+          ? "Graider workflow is already current."
+          : "Graider workflow installed in the template repository."
+      );
+      expect(screen.queryByRole("dialog")).toBeNull();
+    }
+  );
+
+  it.each(["write_failed", "read_failed", "stale", "not_attempted"])(
+    "reports nested managed workflow replacement failure %s without claiming installation",
+    async (status) => {
+      const replaceTemplateManagedWorkflow = vi
+        .fn()
+        .mockResolvedValueOnce({
+          status: "ready",
+          preview: {
+            repository: { fullName: "graider-sandbox/csc1120L2Template", defaultBranch: "main" },
+            classification: "missing",
+            action: "create",
+            contentFingerprint: "preview-fingerprint"
+          }
+        })
+        .mockResolvedValueOnce({ status: "success", result: { workflow: { status } } });
+      mockGraiderUI({ replaceTemplateManagedWorkflow });
+      renderAssignmentDetailPage();
+      fireEvent.click(await screen.findByRole("button", { name: "Replace with Graider workflow" }));
+      const dialog = await screen.findByRole("dialog");
+      fireEvent.click(within(dialog).getByRole("checkbox"));
+      fireEvent.click(
+        within(dialog).getByRole("button", { name: "Confirm replace with Graider workflow" })
+      );
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+        status === "stale"
+          ? "The template workflow changed after preview. Review it again before replacing it."
+          : "Unable to replace the template workflow safely."
+      );
+      expect(
+        screen.queryByText("Graider workflow installed in the template repository.")
+      ).toBeNull();
+      expect(replaceTemplateManagedWorkflow.mock.calls[1]?.[0]).toMatchObject({
+        confirmed: true,
+        previewFingerprint: "preview-fingerprint"
+      });
+    }
+  );
+
   it("does not fetch a workflow when grading is disabled", async () => {
     const getTemplateWorkflow = vi.fn();
     mockGraiderUI({ getTemplateWorkflow });
@@ -1888,6 +2510,52 @@ describe("AssignmentDetailPage", () => {
     expect(within(section).getByText("s003")).toBeInTheDocument();
   });
 
+  it("explains skipped local-read checks without diagnosing a missing session", async () => {
+    mockGraiderUI({
+      getAssignmentDetail: vi.fn().mockResolvedValue(
+        createAssignmentDetailResult(
+          createAssignmentDetailJson({
+            status: "partial_success",
+            diagnostics: [
+              {
+                code: "remote_readiness_not_checked",
+                severity: "info",
+                message: "Optional remote checks skipped."
+              }
+            ],
+            applyState: { status: "applied" },
+            template: {
+              repository: "owner/template",
+              branch: "master",
+              status: "not_checked",
+              repositoryStatus: "not_checked",
+              branchStatus: "not_checked"
+            },
+            grading: {
+              enabled: true,
+              workflowStatus: "not_checked",
+              workflowDispatch: "not_checked"
+            }
+          })
+        )
+      )
+    });
+    renderAssignmentDetailPage();
+    expect(
+      await screen.findByRole("heading", { name: "Remote readiness checks not run." })
+    ).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Readiness" })).toHaveClass(
+      "readiness-summary--partial"
+    );
+    expect(screen.queryByText("Token required")).toBeNull();
+    expect(screen.getByRole("button", { name: "Continue grading" })).toBeEnabled();
+    expect(
+      within(screen.getByLabelText("Local readiness guidance")).getByText(
+        /Preview Apply checks current GitHub readiness/u
+      )
+    ).toBeInTheDocument();
+  });
+
   it("renders the existing assignment panels with the repository list outside Configuration and tools", async () => {
     mockGraiderUI({
       getAssignmentDetail: vi.fn().mockResolvedValue(
@@ -1931,6 +2599,11 @@ describe("AssignmentDetailPage", () => {
     expect(screen.getAllByText("Needs attention").length).toBeGreaterThan(0);
     expect(screen.getByText("Template repository is missing.")).toBeInTheDocument();
     expect(screen.getByText("Remote readiness checks were not completed.")).toBeInTheDocument();
+    expect(
+      within(screen.getByLabelText("GitHub token guidance")).getByRole("link", {
+        name: "Open Faculty settings"
+      })
+    ).toHaveAttribute("href", "#/?facultySettings=1");
     expect(screen.getByRole("heading", { level: 2, name: "Assignment facts" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 2, name: "Template" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 2, name: "Grading" })).toBeInTheDocument();

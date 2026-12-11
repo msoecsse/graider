@@ -1,10 +1,218 @@
 import { MemoryRouter, Route, Routes } from "react-router-dom";
-import { useResolvedCourseFolder } from "./useRouteResolution";
+import { useResolvedAssignmentSelection, useResolvedCourseFolder } from "./useRouteResolution";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { DashboardDataProvider, useDashboardData } from "./DashboardDataContext";
 import type { GithubOAuthState } from "../../electron/githubOAuthTypes";
 import type { CombinedDashboardResult, CourseFolderDashboardResult } from "../../electron/ipc";
+
+const deferred = <T,>() => {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  return { promise, resolve };
+};
+
+it.each(["manual", "full"] as const)(
+  "does not restore a removed course when its pending %s refresh finishes",
+  async (source) => {
+    const folder = {
+      id: "removed-course",
+      path: "course-path",
+      displayAlias: null,
+      lastOpenedAt: "",
+      lastRefreshedAt: null,
+      lastDashboardStatus: null
+    };
+    const result: CourseFolderDashboardResult = {
+      courseFolderId: folder.id,
+      courseFolderPath: folder.path,
+      status: "success",
+      error: null,
+      refreshedAt: null,
+      dashboard: {
+        schemaVersion: 1,
+        commandName: "dashboard",
+        status: "success",
+        exitCode: 0,
+        summary: {},
+        diagnostics: [],
+        cards: [{ courseSlug: "removed-course", termSlug: "27s1", assignments: [] }]
+      }
+    };
+    const pending = deferred<CourseFolderDashboardResult>();
+    const refreshDashboard = vi
+      .fn()
+      .mockResolvedValueOnce({ status: "success", results: [result] })
+      .mockImplementation(() => pending.promise.then((value) => ({ results: [value] })));
+    Object.assign(window.graiderUI, {
+      listCourseFolders: vi.fn().mockResolvedValue([folder]),
+      loadDashboardDisplay: undefined,
+      githubOAuth: undefined,
+      refreshDashboard,
+      refreshCourseFolder: vi.fn().mockReturnValue(pending.promise),
+      removeCourseFolder: vi.fn().mockResolvedValue(undefined)
+    });
+    const View = () => {
+      const data = useDashboardData();
+      return (
+        <>
+          <span>{data.aggregatedDashboard.cards.length} visible courses</span>
+          <button
+            onClick={() =>
+              void (source === "manual"
+                ? data.handleRefreshCourseFolder(folder.id)
+                : data.handleRefreshDashboard())
+            }
+          >
+            Refresh
+          </button>
+          <button onClick={() => void data.handleRemoveCourseFolder(folder.id)}>Remove</button>
+        </>
+      );
+    };
+    render(
+      <DashboardDataProvider>
+        <View />
+      </DashboardDataProvider>
+    );
+    await screen.findByText("1 visible courses");
+    fireEvent.click(screen.getByText("Refresh"));
+    fireEvent.click(screen.getByText("Remove"));
+    await screen.findByText("0 visible courses");
+    await act(async () => pending.resolve(result));
+    expect(screen.getByText("0 visible courses")).toBeInTheDocument();
+  }
+);
+
+it.each(["background", "manual", "full"] as const)(
+  "keeps newer assignment state when an older %s refresh finishes last",
+  async (source) => {
+    const accountId = 42;
+    const repositoryId = 20;
+    const folder = {
+      id: "course",
+      path: "course-path",
+      displayAlias: null,
+      lastOpenedAt: "",
+      lastRefreshedAt: null,
+      lastDashboardStatus: null
+    };
+    const dashboardResult = (isCurrent: boolean): CourseFolderDashboardResult => ({
+      courseFolderId: folder.id,
+      courseFolderPath: folder.path,
+      status: "success",
+      error: null,
+      refreshedAt: isCurrent ? "2026-12-08T12:00:00Z" : "2026-12-07T12:00:00Z",
+      dashboard: {
+        schemaVersion: 1,
+        commandName: "dashboard",
+        status: "success",
+        exitCode: 0,
+        summary: {},
+        diagnostics: [],
+        cards: [
+          {
+            courseSlug: "course",
+            termSlug: "27s1",
+            assignments: [
+              { slug: "lab1", title: "Lab 1", applyState: isCurrent ? "applied" : "not_applied" },
+              ...(isCurrent
+                ? [
+                    {
+                      slug: "lab2",
+                      title: "Lab 2",
+                      assignmentFile: "terms/27s1/assignments/lab2/assignment.yml"
+                    }
+                  ]
+                : [])
+            ]
+          }
+        ]
+      }
+    });
+    const cached = dashboardResult(false);
+    const current = dashboardResult(true);
+    const olderRead = deferred<CourseFolderDashboardResult>();
+    const refreshCourseDisplay = vi.fn().mockResolvedValue(cached);
+    if (source === "background") refreshCourseDisplay.mockReturnValue(olderRead.promise);
+    const refreshCourseFolder = vi
+      .fn()
+      .mockReturnValue(source === "full" ? Promise.resolve(current) : olderRead.promise);
+    const refreshDashboard = vi
+      .fn()
+      .mockReturnValue(
+        source === "full"
+          ? olderRead.promise.then((result) => ({ status: "success", results: [result] }))
+          : Promise.resolve({ status: "success", results: [current] })
+      );
+    Object.assign(window.graiderUI, {
+      listCourseFolders: vi.fn().mockResolvedValue([folder]),
+      loadDashboardDisplay: vi.fn().mockResolvedValue({ userId: accountId, results: [cached] }),
+      refreshCourseDisplay,
+      refreshCourseFolder,
+      refreshDashboard,
+      githubOAuth: {
+        get: vi.fn().mockResolvedValue({
+          identity: { id: accountId },
+          courseDiscovery: {
+            courses: [{ repositoryId, localFolderIds: [folder.id], authorization: "authorized" }]
+          }
+        })
+      }
+    });
+    const View = () => {
+      const data = useDashboardData();
+      const assignment = useResolvedAssignmentSelection();
+      return (
+        <>
+          <span>Assignment route {assignment.status}</span>
+          <span>{data.aggregatedDashboard.cards[0]?.card.assignments[0]?.applyState}</span>
+          <span>{data.refreshResults[folder.id]?.refreshedAt}</span>
+          <span>{data.refreshingId === null ? "course settled" : "course pending"}</span>
+          <button onClick={() => void data.handleRefreshCourseFolder(folder.id)}>
+            Refresh course
+          </button>
+          <button onClick={() => void data.handleRefreshDashboard()}>Refresh all</button>
+        </>
+      );
+    };
+    render(
+      <MemoryRouter initialEntries={["/course/27s1/lab2"]}>
+        <DashboardDataProvider>
+          <Routes>
+            <Route path="/:courseSlug/:termSlug/:assignment" element={<View />} />
+          </Routes>
+        </DashboardDataProvider>
+      </MemoryRouter>
+    );
+    await waitFor(() => expect(refreshCourseDisplay).toHaveBeenCalledOnce());
+    expect(screen.getByText("not_applied")).toBeInTheDocument();
+    if (source === "manual") {
+      fireEvent.click(screen.getByText("Refresh course"));
+      await waitFor(() => expect(refreshCourseFolder).toHaveBeenCalledOnce());
+    }
+    fireEvent.click(screen.getByText("Refresh all"));
+    if (source === "full") {
+      await waitFor(() => expect(refreshDashboard).toHaveBeenCalledOnce());
+      fireEvent.click(screen.getByText("Refresh course"));
+    }
+    expect(await screen.findByText("applied")).toBeInTheDocument();
+    expect(screen.getByText("Assignment route ready")).toBeInTheDocument();
+    await act(async () => {
+      olderRead.resolve(cached);
+      await olderRead.promise;
+    });
+    expect(screen.getByText("applied")).toBeInTheDocument();
+    expect(screen.getByText("Assignment route ready")).toBeInTheDocument();
+    expect(screen.getByText(current.refreshedAt!)).toBeInTheDocument();
+    expect(screen.getByText("course settled")).toBeInTheDocument();
+    expect(refreshCourseDisplay).toHaveBeenCalledOnce();
+    expect(refreshCourseFolder).toHaveBeenCalledTimes(source === "background" ? 0 : 1);
+    expect(refreshDashboard).toHaveBeenCalledOnce();
+  }
+);
 
 it("shows each local dashboard independently, preserves it during discovery, and rejects old account results", async () => {
   const template = await window.graiderUI.refreshCourseFolder("template");

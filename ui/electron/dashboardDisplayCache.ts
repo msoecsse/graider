@@ -202,3 +202,19 @@ export const saveDashboardDisplay = (
     }
   }
 };
+
+/** Capture ordering when a course read starts, before its asynchronous work. */
+export const createDashboardDisplayWriter = () => {
+  const requests = new Map<string, symbol>();
+  return (root: string, userId: number, courseFolderId: string) => {
+    const key = JSON.stringify([root, userId, courseFolderId]);
+    const request = Symbol();
+    requests.set(key, request);
+    return (courses: readonly RemoteCourse[], result: CourseFolderDashboardResult): void => {
+      if (requests.get(key) === request && result.courseFolderId === courseFolderId) {
+        requests.delete(key);
+        saveDashboardDisplay(root, userId, courses, result);
+      }
+    };
+  };
+};

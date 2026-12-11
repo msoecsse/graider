@@ -152,6 +152,16 @@ describe("faculty organizations", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Authorize organization access" }));
     await waitFor(() => expect(api.signIn).toHaveBeenCalledOnce());
   });
+  it("shows the workflow permission diagnosis and uses the existing authorization action", async () => {
+    const message =
+      "GitHub workflow permission is missing. Update GitHub authorization to grant workflow access before pushing template workflows or applying assignments.";
+    const api = setup({ ...organizationsState, message });
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Update GitHub authorization" }));
+    await waitFor(() => expect(api.signIn).toHaveBeenCalledOnce());
+    expect(api.signOut).not.toHaveBeenCalled();
+    expect(api.switchAccount).not.toHaveBeenCalled();
+  });
 });
 
 it("renders the dashboard account snapshot rather than a stale panel copy", async () => {

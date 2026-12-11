@@ -493,6 +493,100 @@ request creation remains in `TemplateSyncPullRequestGateway` backed by
 This is partial reuse, not replacement: the common abstraction owns Git
 mechanics; the specialized gateway owns template semantics.
 
+### Legacy template-sync durable local receipts
+
+The approved receipt protocol applies to explicit Schema 1 individual template
+synchronization. It does not enable managed Schema 2 distribution or implement
+the future selective-update design. The trusted backend supplies the manifest
+path; no renderer parameter, student repository file or remote ref is a receipt.
+
+Before any update or conflict-branch push, prepare the exact commit and flush an
+independent receipt under trusted Electron `userData/template-sync-receipts/`,
+keyed by a digest of the canonical manifest path. This is outside both registered
+course checkouts and the managed cache/runtime reconciliation roots. Only trusted
+main-process composition supplies this root; renderer fields cannot select it.
+Former manifest-adjacent journals cause an explicit manual-reconciliation failure;
+they are preserved and never silently abandoned or imported.
+The record binds a random operation ID, assignment/student mapping, authenticated
+immutable student and template repository IDs, exact locators, template branch,
+base/target, saved prior anchor state, original student baseline, pre-push HEAD,
+intended commit/parent, and destination/default branch. Do not persist credentials.
+Observed IDs come from the already-required authenticated repository observations;
+an ID-less legacy record is not silently rebound in the manifest.
+
+Publication uses private same-directory temporary files, file `fsync`, atomic
+rename, and parent-directory `fsync` where supported. Exclusive hard-link
+publication elects an immutable writer generation without overwriting another
+owner. Windows uses the existing migration-store convention: flush files before
+publication; directory-handle `fsync` is unavailable. Unsupported publication or
+flush fails closed before push. Production manifest checkpoints use the same
+durable atomic replacement pattern; the general manifest writer is unchanged.
+
+Writer generations serialize template synchronization for a manifest across
+processes. An unreleased live local PID blocks a second writer; only an explicit
+operation can supersede a dead local owner. A foreign host, uncertain PID/liveness,
+or invalid owner record needs manual attention. PID reuse conservatively blocks.
+Generations and small finalized operation reservations are retained locally to
+avoid unsafe lock deletion races and distinguish a missing pending receipt from
+a completed operation. They must not be manually deleted while a writer runs.
+Stale generations, closed sessions and changed manifest bytes reject further
+push/checkpoint work. Unrelated manifest edits observed before checkpoint are
+preserved by refusing the stale write; this is not a filesystem transaction with
+uncooperative external editors.
+
+A confirmed successful non-force push of the exact prepared commit is sufficient
+normal-path evidence. Record the original intended SHA as the synchronization
+anchor, checkpoint the manifest, then finalize the local reservation and remove
+the receipt. **No successful-push confirmation API request, fetch, `ls-remote`,
+poll or receipt remote ref is permitted.** Preserve the assignment-wide historical
+`manifest.template.commitSha`. Failed checkpoint/finalization retains proof; an
+already-checkpointed receipt can be finalized on the next explicit operation.
+Only receipts confirmed in this attempt may be finalized. A selected repository
+cannot clear another repository's pending receipt; partial batches remain recoverable.
+
+Recovery runs only on the next explicit affected synchronization, before PR
+lookup or new remote writes. Validate strict record shape/checksum, operation
+reservation, safe regular files, identities, target/ref and original anchors.
+Use the existing full clone/fetch history: prove the exact intended commit is an
+ancestor of the authoritative `origin/<recorded-default-branch>`, its first parent
+is the recorded pre-push HEAD, and the original student baseline is an ancestor
+of that HEAD. Preserve intervening student descendants and restore the original
+intended SHA, never the current student HEAD. Tree/message equality is not proof.
+Current production recovery adds **zero** fetches and **zero** GitHub requests;
+missing/unavailable history fails closed. Any future fallback is limited to one
+extra fetch per affected repository per explicit attempt, only when the required
+fetch cannot supply the evidence.
+
+Prepared-but-unproven, divergent, stale-target, missing-reserved, duplicate,
+corrupt or foreign receipts require actionable manual reconciliation. A successful
+conflict push is receipted before PR creation; confirmation of PR creation ends
+that receipt. An interrupted conflict push/PR response or cleanup is deliberately
+manual-only: preserve and verify the exact branch/PR; never recreate it on retry.
+Open/closed PR handling remains. For a merged PR, the legacy API response lacks
+the exact original merge anchor. Receipt-enabled production therefore requires
+manual reconciliation instead of adopting current student HEAD or deleting the
+branch. Automatic proven merge-anchor recovery remains a scoped follow-up.
+
+Ordinary legitimate legacy first updates remain admitted. Historical interrupted
+operations predating receipts cannot be identified or proven automatically from
+trees, messages or current HEAD; **known such incidents require explicit manual
+reconciliation before retry**. There is no reliable automatic detector for an
+unrecorded old incident, and this protocol does not claim one. Establish the exact
+original update commit, identity, ref, target and prior anchors in a reviewed
+candidate manifest, preserving student descendants and historical provenance.
+If that cannot be proven, leave anchors unchanged and seek instructor review.
+Do not blanket-block all legacy updates or silently guess that distribution succeeded.
+
+Startup, ordinary local reads, grading and background/periodic work must neither
+read/reconcile this journal nor issue requests because it exists. The preceding
+identity guard costs one `getRepository` metadata request per affected student
+per explicit attempt. Clone default-branch discovery is local `symbolic-ref`/
+`show-ref`, so there is no duplicate student metadata lookup to remove. The
+existing `getTemplateRepository` separately performs metadata, branch-list,
+root-files and latest-commit requests (four REST requests); narrowing that shared
+lookup is a separate optimization. Reuse its immutable ID for receipts without
+weakening identity or adding another observation.
+
 ## 11. Testability and conformance
 
 ### 11.1 Unit tests

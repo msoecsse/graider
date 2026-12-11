@@ -1,5 +1,6 @@
 
 # Local dependency/build artifacts
+/.codex-tmp/
 node_modules/.vite/
 node_modules/fsevents/
 ui/dist-graider-cli/

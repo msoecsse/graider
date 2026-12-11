@@ -26,6 +26,7 @@ const finding = (
   key: id,
   status,
   duplicate: status === "duplicate",
+  duplicateSource: status === "duplicate" ? "persisted" : null,
   rubric: { status: "general", diagnostics: [] },
   anchor: { status: "general", diagnostics: [] },
   diagnostics: [],
@@ -137,6 +138,43 @@ const open = async (onApplied = vi.fn().mockResolvedValue(undefined)) => {
   return onApplied;
 };
 describe("Review Import Preview", () => {
+  it.each([
+    ["persisted", "Already imported — preserved."],
+    ["batch", "Duplicate of earlier selected review — not yet imported."]
+  ] as const)("labels %s duplicates explicitly and keeps them blocked", async (source, label) => {
+    const value = preview();
+    const review = value.plan.reviews[2];
+    if (review === undefined) throw new Error("Missing duplicate review fixture");
+    Object.assign(review, {
+      findings: [finding("duplicate", "Duplicate feedback", { duplicateSource: source })]
+    });
+    Object.assign(window.graiderUI, { chooseReviewImport: vi.fn().mockResolvedValue(value) });
+    await open();
+    expect(screen.getByText(label)).toBeInTheDocument();
+    expect(
+      screen.queryByText(
+        source === "batch"
+          ? "Already imported — preserved."
+          : "Duplicate of earlier selected review — not yet imported."
+      )
+    ).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Select finding Duplicate feedback")).toBeDisabled();
+    expect(screen.queryByLabelText("Approve Duplicate feedback")).not.toBeInTheDocument();
+    expect(window.graiderUI.applyReviewImport).not.toHaveBeenCalled();
+  });
+  it("explains verified generated report changes without recovery approval", async () => {
+    const administrative = preview();
+    const review = administrative.plan.reviews[0];
+    if (review === undefined) throw new Error("Missing ready review fixture");
+    Object.assign(review, { shaState: "administrative" });
+    Object.assign(window.graiderUI, {
+      chooseReviewImport: vi.fn().mockResolvedValue(administrative)
+    });
+    await open();
+    expect(screen.getByText(/Graider-generated report changes/)).toHaveTextContent(
+      "recovery approval is unnecessary"
+    );
+  });
   it("waits for the accessible dialog when preview content precedes modal opening", async () => {
     let pendingDialog: HTMLDialogElement | undefined;
     vi.mocked(HTMLDialogElement.prototype.showModal).mockImplementation(function (

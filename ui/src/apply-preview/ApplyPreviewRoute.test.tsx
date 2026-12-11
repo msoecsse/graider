@@ -1,4 +1,7 @@
-import { fireEvent, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { AppRoutes } from "../AppRoutes";
+import { DashboardDataProvider, useDashboardData } from "../dashboard/DashboardDataContext";
 import { describe, expect, it, vi } from "vitest";
 import type {
   CombinedDashboardResult,
@@ -214,6 +217,119 @@ const mockGraiderUI = (overrides: Record<string, unknown> = {}): void => {
 };
 
 describe("ApplyPreviewRoute", () => {
+  it.each(["success", "offline", "recovered"] as const)(
+    "updates the shared assignment lifecycle after Apply and rejects an older full refresh (local read=%s)",
+    async (read) => {
+      mockGraiderUI();
+      const request = {
+        courseFolderId: COURSE_FOLDER.id,
+        courseFolderPath: COURSE_FOLDER.path,
+        assignmentFile: ASSIGNMENT_FILE
+      };
+      const detail = await window.graiderUI.getAssignmentDetail(request);
+      const getAssignmentDetail = vi.fn().mockResolvedValue({
+        ...detail,
+        detail: { ...detail.detail, applyState: { status: "applied" } }
+      });
+      if (read === "offline")
+        getAssignmentDetail.mockRejectedValue(new Error("Local runtime unavailable"));
+      const initial = createDashboardResult();
+      const initialLifecycle = read === "recovered" ? "partially_applied" : "not_applied";
+      const combined = {
+        status: "success",
+        results: [
+          {
+            ...initial,
+            dashboard: {
+              ...initial.dashboard,
+              cards: [
+                {
+                  ...COURSE_TERM_CARD,
+                  needsAttention: read === "recovered",
+                  recentAssignments: [
+                    {
+                      ...COURSE_TERM_CARD.recentAssignments[0],
+                      applyState: initialLifecycle,
+                      needsAttention: read === "recovered"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      };
+      let finishOlderRefresh!: (value: typeof combined) => void;
+      const pendingRefresh = new Promise<typeof combined>((resolve) => {
+        finishOlderRefresh = resolve;
+      });
+      const refreshDashboard = vi
+        .fn()
+        .mockResolvedValueOnce(combined)
+        .mockReturnValue(pendingRefresh);
+      Object.assign(window.graiderUI, {
+        getAssignmentDetail,
+        refreshDashboard,
+        applyAssignment: vi.fn().mockResolvedValue({
+          ...request,
+          status: "success",
+          error: null,
+          appliedAt: "2026-12-08T20:00:00Z",
+          apply: {
+            schemaVersion: 1,
+            commandName: "assignment apply",
+            assignmentFile: ASSIGNMENT_FILE,
+            status: "success",
+            exitCode: 0,
+            diagnostics: [],
+            warnings: [],
+            errors: [],
+            generatedFiles: [],
+            summary: { manifestWritten: true }
+          }
+        })
+      });
+      const Observer = () => {
+        const data = useDashboardData();
+        return (
+          <>
+            <span>
+              Cached lifecycle{" "}
+              {data.aggregatedDashboard.cards[0]?.card.recentAssignments[0]?.applyState}
+            </span>
+            <span>
+              Cached attention {String(data.aggregatedDashboard.cards[0]?.card.needsAttention)}
+            </span>
+            <button onClick={() => void data.handleRefreshDashboard()}>Start older refresh</button>
+          </>
+        );
+      };
+      render(
+        <MemoryRouter initialEntries={["/course/csc1120/27s1/lab02/apply"]}>
+          <DashboardDataProvider>
+            <Observer />
+            <AppRoutes />
+          </DashboardDataProvider>
+        </MemoryRouter>
+      );
+      await screen.findByText(`Cached lifecycle ${initialLifecycle}`);
+      fireEvent.click(screen.getByRole("button", { name: "Start older refresh" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Review apply changes" }));
+      fireEvent.click(
+        screen.getByLabelText("I understand this will apply changes to student repositories")
+      );
+      fireEvent.click(screen.getByRole("button", { name: "Apply changes" }));
+      const expectedLifecycle = read === "offline" ? "unknown" : "applied";
+      await screen.findByText(`Cached lifecycle ${expectedLifecycle}`);
+      expect(screen.getByText("Cached attention false")).toBeInTheDocument();
+      await act(async () => finishOlderRefresh(combined));
+      expect(screen.getByText(`Cached lifecycle ${expectedLifecycle}`)).toBeInTheDocument();
+      expect(getAssignmentDetail).toHaveBeenCalledOnce();
+      expect(getAssignmentDetail).toHaveBeenCalledWith(request);
+      expect(refreshDashboard).toHaveBeenCalledTimes(2);
+    }
+  );
+
   it("renders a breadcrumb trail with Apply as the current page and the assignment title linking back", async () => {
     mockGraiderUI();
     renderAtRoute(`/course/csc1120/27s1/lab02/apply`);

@@ -23,6 +23,8 @@ import {
   type GradingStudentReportPublicationContextDependencies
 } from "../../../src/grading/grading-student-report-publication-context.js";
 import type { ManifestLoadResult } from "../../../src/manifest/manifest-loader.js";
+import { parseManifest, rawManifestSchema } from "../../../src/manifest/manifest-loader.js";
+import { parse, stringify } from "yaml";
 
 const COMMIT_SHA_LENGTH = 40;
 const SHA = "a".repeat(COMMIT_SHA_LENGTH);
@@ -158,6 +160,34 @@ const prepare = (overrides: Partial<GradingStudentReportPublicationContextDepend
 };
 
 describe("grading student report publication context", () => {
+  it("refuses contradictory persisted student repositories before preparing publication", () => {
+    const value = rawManifestSchema.parse(
+      parse(
+        fs.readFileSync("tests/fixtures/manifest/valid-manifest/manifest.yml", "utf8")
+      ) as unknown
+    );
+    value.assignment.assignment_slug = "lab1";
+    const record = value.repositories[0];
+    if (record === undefined) throw new Error("Expected student record.");
+    record.student_id = "ada";
+    record.github_username = "ada-gh";
+    value.repositories.push({
+      ...record,
+      repository: {
+        ...record.repository,
+        name: "incorrect-repository",
+        full_name: "example-org/incorrect-repository"
+      }
+    });
+    const deps = dependencies();
+    const result = prepareGradingStudentReportPublicationContext(request, {
+      ...deps,
+      loadAssignmentManifest: () => parseManifest(stringify(value), "manifest.yml")
+    });
+    expect(result).toEqual({ status: "repository_unavailable" });
+    expect(deps.saveState).not.toHaveBeenCalled();
+  });
+
   it("checks persisted complete/published eligibility before repository access is needed", () => {
     expect(
       checkGradingStudentReportPublicationEligibility(request, dependencies(gradingState()))
@@ -300,6 +330,18 @@ describe("grading student report publication context", () => {
     expect(saveState).not.toHaveBeenCalled();
   });
 
+  it("renders the same completed grading content before and after publication acknowledgment", () => {
+    const complete = prepare();
+    const published = prepare({ ...dependencies(gradingState("published")) });
+    const before = renderPreparedGradingStudentReport(complete, {});
+    const after = renderPreparedGradingStudentReport(published, {});
+    expect(before.status).toBe("success");
+    expect(after).toEqual(before);
+    expect(complete.state.status).toBe("complete");
+    expect(published.state.status).toBe("published");
+    expect(complete.stateBasis).not.toBe(published.stateBasis);
+  });
+
   it("forwards the exact supplied client to managed evidence retrieval", async () => {
     const prepared = prepare();
     const client = new FakeGitHubClient();
@@ -429,6 +471,7 @@ it.each(["not_started", "in_progress", "complete", "published"] as const)(
     expect(rendered.html).toContain("Frozen feedback");
     expect(rendered.html).toContain("Main.java");
     expect(rendered.html).toContain("Correctness");
+    expect(rendered.html).toContain(`data-grading-status="${status}"`);
     vi.mocked(deps.loadState).mockReturnValue({
       status: "success",
       value: {

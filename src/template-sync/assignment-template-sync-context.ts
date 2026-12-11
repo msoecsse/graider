@@ -1,4 +1,5 @@
 import path from "node:path";
+import fs from "node:fs";
 import { loadGraiderConfig } from "../config/config-loader.js";
 import { parseTemplateRepository } from "../config/github-config-validation.js";
 import { resolveAssignmentPath, toRepositoryRelativePath } from "../core/paths.js";
@@ -6,6 +7,8 @@ import { evaluateMutationGuard } from "../execution/mutation-guard.js";
 import { loadManifest } from "../manifest/manifest-loader.js";
 import { createManifestPath } from "../manifest/manifest-paths.js";
 import { writeManifest } from "../manifest/manifest-renderer.js";
+import { renderManifestYaml } from "../manifest/manifest-renderer.js";
+import { writeTemplateSyncFile } from "./template-sync-receipt.js";
 import { isApplicableRepository } from "./assignment-template-sync.js";
 import { runProductionAssignmentTemplateSyncService } from "./production-assignment-template-sync-service.js";
 import type {
@@ -26,7 +29,10 @@ export interface AssignmentTemplateSyncContextDependencies {
 const defaults: AssignmentTemplateSyncContextDependencies = {
   loadConfig: loadGraiderConfig,
   loadManifest,
-  writeManifest,
+  writeManifest: (manifestPath, manifest) => {
+    writeTemplateSyncFile(manifestPath, renderManifestYaml(manifest));
+    return { status: "success" };
+  },
   runSync: runProductionAssignmentTemplateSyncService
 };
 
@@ -227,7 +233,28 @@ export const createAssignmentTemplateSyncContextService = (
             }
           };
         const { githubClient: client, transportToken } = credentials;
+        if (credentials.receiptStorageRoot !== undefined) {
+          const courseRoot = fs.realpathSync.native(context.config.summary.repoRoot);
+          const storageRoot = fs.realpathSync.native(credentials.receiptStorageRoot);
+          const relative = path.relative(
+            courseRoot,
+            path.join(storageRoot, "template-sync-receipts")
+          );
+          if (
+            relative === "" ||
+            (!path.isAbsolute(relative) &&
+              relative !== ".." &&
+              !relative.startsWith(`..${path.sep}`))
+          )
+            throw new Error("Receipt storage must be outside the course checkout.");
+        }
+        let templateRepositoryId: number | undefined;
         const response = await dependencies.runSync({
+          manifestPath: context.manifestPath,
+          ...(credentials.receiptStorageRoot === undefined
+            ? {}
+            : { receiptStorageRoot: credentials.receiptStorageRoot }),
+          resolvedTemplateRepositoryId: () => templateRepositoryId,
           configuredOrganization: context.config.course.github.organization,
           configuredTemplateRepository: context.templateConfig.repository,
           resolvedToken: transportToken,
@@ -243,12 +270,20 @@ export const createAssignmentTemplateSyncContextService = (
             );
             if (
               template === null ||
+              template.archived ||
+              !Number.isSafeInteger(template.id) ||
+              template.id <= 0 ||
+              template.fullName.toLowerCase() !==
+                `${context.template.owner}/${context.template.repo}`.toLowerCase() ||
+              template.owner.toLowerCase() !== context.template.owner.toLowerCase() ||
+              template.name.toLowerCase() !== context.template.repo.toLowerCase() ||
               template.defaultBranch !== context.templateConfig.branch ||
               !template.latestCommitSha ||
               template.latestCommitSha === "unknown"
             ) {
               throw new Error("Unable to resolve the configured template default branch.");
             }
+            templateRepositoryId = template.id;
             return template.latestCommitSha;
           },
           persistManifest: (manifest) => {

@@ -12,6 +12,10 @@ import { loadGraiderConfig } from "../../../src/config/config-loader.js";
 import { loadManifest } from "../../../src/manifest/manifest-loader.js";
 import { createInitialGradingState } from "../../../src/grading/grading-state.js";
 import {
+  DEFAULT_GRAIDER_GENERATED_GRADING_REPORT_PATH,
+  PUBLISHED_STUDENT_REPORT_COMMIT_MESSAGE
+} from "../../../src/reporting/student-report-publisher.js";
+import {
   createRelativeGitPath,
   isObjectId,
   type ObjectId
@@ -259,6 +263,122 @@ describe("administrative submission equivalence", () => {
         SHA
       )
     ).toBe(true);
+  });
+  const reportSetup = () => {
+    const { ws, source, workflow } = setup();
+    const report = {
+      ...source,
+      path: requiredPath(DEFAULT_GRAIDER_GENERATED_GRADING_REPORT_PATH),
+      objectId: objectId(SHA)
+    };
+    ws.listTree.mockImplementation((sha?: string) =>
+      Promise.resolve(sha === OLD_SHA ? [source, workflow] : [source, workflow, report])
+    );
+    ws.listCommits.mockResolvedValue([
+      { id: objectId(SHA), subject: PUBLISHED_STUDENT_REPORT_COMMIT_MESSAGE, committedAt: "date" },
+      { id: objectId(OLD_SHA), subject: "Student submission", committedAt: "date" }
+    ]);
+    return { ws, source, workflow, report };
+  };
+  it.each([
+    { name: "present", canonicalWorkflow: managed },
+    { name: "absent", canonicalWorkflow: undefined }
+  ])(
+    "accepts a report-only publication with workflow config $name",
+    async ({ canonicalWorkflow }) => {
+      const { ws } = reportSetup();
+      expect(
+        await createReviewRepositoryReader(ws, canonicalWorkflow).isReviewableSubmissionUnchanged?.(
+          OLD_SHA,
+          SHA
+        )
+      ).toBe(true);
+    }
+  );
+  it("accepts repeated report publications with unchanged student tree objects", async () => {
+    const { ws, source, workflow, report } = reportSetup();
+    const middle = objectId("c".repeat(SHA_LENGTH));
+    ws.listCommits.mockResolvedValue([
+      { id: objectId(SHA), subject: PUBLISHED_STUDENT_REPORT_COMMIT_MESSAGE, committedAt: "date" },
+      { id: middle, subject: PUBLISHED_STUDENT_REPORT_COMMIT_MESSAGE, committedAt: "date" },
+      { id: objectId(OLD_SHA), subject: "Student submission", committedAt: "date" }
+    ]);
+    ws.listTree.mockImplementation((sha?: string) =>
+      Promise.resolve(
+        sha === OLD_SHA
+          ? [source, workflow]
+          : [source, workflow, { ...report, objectId: sha === SHA ? objectId(SHA) : middle }]
+      )
+    );
+    expect(
+      await createReviewRepositoryReader(ws).isReviewableSubmissionUnchanged?.(OLD_SHA, SHA)
+    ).toBe(true);
+  });
+  it.each([
+    "source",
+    "source mode",
+    "unexpected path",
+    "workflow",
+    "symlink",
+    "executable",
+    "deleted",
+    "subject only",
+    "wrong subject",
+    "missing history",
+    "unavailable tree"
+  ])("rejects report publication evidence with %s", async (kind) => {
+    const { ws, source, workflow, report } = reportSetup();
+    let current = [source, workflow, report];
+    if (kind === "source") current = [{ ...source, objectId: objectId(SHA) }, workflow, report];
+    if (kind === "source mode") current = [{ ...source, mode: "100755" }, workflow, report];
+    if (kind === "unexpected path")
+      current.push({ ...report, path: requiredPath("grading/other.html") });
+    if (kind === "workflow")
+      current = [source, { ...workflow, objectId: objectId(OLD_SHA) }, report];
+    if (kind === "symlink") current = [source, workflow, { ...report, mode: "120000" }];
+    if (kind === "executable") current = [source, workflow, { ...report, mode: "100755" }];
+    if (kind === "subject only") current = [source, workflow];
+    ws.listTree.mockImplementation((sha?: string) =>
+      Promise.resolve(
+        sha === OLD_SHA
+          ? [source, workflow, ...(kind === "deleted" ? [report] : [])]
+          : kind === "deleted"
+            ? [source, workflow]
+            : current
+      )
+    );
+    if (kind === "wrong subject")
+      ws.listCommits.mockResolvedValue([
+        { id: objectId(SHA), subject: "Student submission", committedAt: "date" },
+        { id: objectId(OLD_SHA), subject: "Student submission", committedAt: "date" }
+      ]);
+    if (kind === "missing history") ws.listCommits.mockResolvedValue([]);
+    if (kind === "unavailable tree") ws.listTree.mockRejectedValue(new Error("Unavailable"));
+    expect(
+      await createReviewRepositoryReader(ws, managed).isReviewableSubmissionUnchanged?.(
+        OLD_SHA,
+        SHA
+      )
+    ).toBe(false);
+  });
+  it("rejects student changes later reverted by a report-subject commit", async () => {
+    const { ws, source, workflow, report } = reportSetup();
+    const middle = objectId("c".repeat(SHA_LENGTH));
+    ws.listCommits.mockResolvedValue([
+      { id: objectId(SHA), subject: PUBLISHED_STUDENT_REPORT_COMMIT_MESSAGE, committedAt: "date" },
+      { id: middle, subject: PUBLISHED_STUDENT_REPORT_COMMIT_MESSAGE, committedAt: "date" },
+      { id: objectId(OLD_SHA), subject: "Student submission", committedAt: "date" }
+    ]);
+    ws.listTree.mockImplementation((sha?: string) =>
+      Promise.resolve(
+        sha === OLD_SHA
+          ? [source, workflow]
+          : [{ ...source, objectId: sha === middle ? middle : source.objectId }, workflow, report]
+      )
+    );
+    expect(
+      await createReviewRepositoryReader(ws).isReviewableSubmissionUnchanged?.(OLD_SHA, SHA)
+    ).toBe(false);
   });
   it.each([
     "source",

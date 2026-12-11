@@ -8,6 +8,7 @@ import {
   type ReactNode
 } from "react";
 import type {
+  AssignmentDetailRequest,
   CombinedDashboardResult,
   CourseFolderDashboardResult,
   CourseFolderRecord
@@ -49,6 +50,7 @@ export interface DashboardDataValue {
   readonly handleOpenCourseFolder: () => Promise<void>;
   readonly handleRefreshCourseFolder: (id: string) => Promise<void>;
   readonly handleRefreshDashboard: () => Promise<void>;
+  readonly handleRefreshAssignmentLifecycle: (request: AssignmentDetailRequest) => Promise<void>;
   readonly handleRemoveCourseFolder: (id: string) => Promise<void>;
 }
 
@@ -307,6 +309,13 @@ export const DashboardDataProvider = ({
     const startedAccount = remoteAccount.current;
     const startedEpoch = accountEpoch.current;
     const startedRequests = new Map(folderRequests.current);
+    // Full refreshes supersede older course reads through the same per-course generation.
+    for (const [id, request] of startedRequests) {
+      const generation = request + 1;
+      folderRequests.current.set(id, generation);
+      startedRequests.set(id, generation);
+    }
+    setRefreshingId(null);
     isRefreshingAllRef.current = true;
     setIsRefreshingAll(true);
     setErrorMessage(null);
@@ -406,12 +415,114 @@ export const DashboardDataProvider = ({
     await runRefreshDashboard();
   };
 
+  const handleRefreshAssignmentLifecycle = async (
+    request: AssignmentDetailRequest
+  ): Promise<void> => {
+    const account = remoteAccount.current;
+    const epoch = accountEpoch.current;
+    const generation = (folderRequests.current.get(request.courseFolderId) ?? 0) + 1;
+    folderRequests.current.set(request.courseFolderId, generation);
+    setRefreshingId((current) => (current === request.courseFolderId ? null : current));
+    const isCurrent = (): boolean =>
+      account === remoteAccount.current &&
+      epoch === accountEpoch.current &&
+      generation === folderRequests.current.get(request.courseFolderId);
+    const record = (value: unknown): value is Record<string, unknown> =>
+      typeof value === "object" && value !== null && !Array.isArray(value);
+    const rememberState = (applyState: string): void => {
+      setRefreshResults((current) => {
+        const course = current[request.courseFolderId];
+        if (
+          !isCurrent() ||
+          !course?.dashboard ||
+          course.courseFolderPath !== request.courseFolderPath
+        )
+          return current;
+        const assignments = (value: unknown): unknown =>
+          Array.isArray(value)
+            ? value.map((assignment: unknown) =>
+                record(assignment) && assignment.assignmentFile === request.assignmentFile
+                  ? {
+                      ...assignment,
+                      applyState,
+                      needsAttention:
+                        applyState === "unknown"
+                          ? assignment.needsAttention
+                          : applyState === "partially_applied" ||
+                            (Array.isArray(assignment.diagnostics) &&
+                              assignment.diagnostics.some(
+                                (diagnostic: unknown) =>
+                                  record(diagnostic) &&
+                                  (diagnostic.severity === "error" ||
+                                    diagnostic.severity === "warning")
+                              ))
+                    }
+                  : assignment
+              )
+            : value;
+        return {
+          ...current,
+          [request.courseFolderId]: {
+            ...course,
+            dashboard: {
+              ...course.dashboard,
+              cards: course.dashboard.cards.map((card) => {
+                if (!record(card)) return card;
+                const all = assignments(card.assignments);
+                const recent = assignments(card.recentAssignments);
+                const entries: unknown[] = [
+                  ...(Array.isArray(all) ? all : []),
+                  ...(Array.isArray(recent) ? recent : [])
+                ];
+                return {
+                  ...card,
+                  assignments: all,
+                  recentAssignments: recent,
+                  needsAttention:
+                    (applyState === "unknown" && card.needsAttention === true) ||
+                    (typeof card.attentionCount === "number" && card.attentionCount > 0) ||
+                    entries.some(
+                      (assignment: unknown) =>
+                        record(assignment) && assignment.needsAttention === true
+                    )
+                };
+              })
+            }
+          }
+        };
+      });
+    };
+    rememberState("unknown");
+    try {
+      // Assignment Detail is an existing local metadata/runtime read; no dashboard/GitHub refresh.
+      const result = await window.graiderUI.getAssignmentDetail({
+        courseFolderId: request.courseFolderId,
+        courseFolderPath: request.courseFolderPath,
+        assignmentFile: request.assignmentFile
+      });
+      if (
+        isCurrent() &&
+        result.courseFolderId === request.courseFolderId &&
+        result.courseFolderPath === request.courseFolderPath &&
+        result.assignmentFile === request.assignmentFile &&
+        result.status === "success" &&
+        record(result.detail?.applyState) &&
+        typeof result.detail.applyState.status === "string"
+      )
+        rememberState(result.detail.applyState.status);
+    } catch {
+      // Leave just this assignment unknown until a later successful local read or explicit refresh.
+    }
+  };
+
   const handleRemoveCourseFolder = async (id: string): Promise<void> => {
     setRemovingId(id);
     setErrorMessage(null);
 
     try {
       await window.graiderUI.removeCourseFolder(id);
+      folderRequests.current.set(id, (folderRequests.current.get(id) ?? 0) + 1);
+      setRefreshingId((current) => (current === id ? null : current));
       setCourseFolders((currentFolders) =>
         currentFolders.filter((courseFolder) => courseFolder.id !== id)
       );
@@ -443,6 +554,7 @@ export const DashboardDataProvider = ({
     handleOpenCourseFolder,
     handleRefreshCourseFolder,
     handleRefreshDashboard,
+    handleRefreshAssignmentLifecycle,
     handleRemoveCourseFolder
   };
 

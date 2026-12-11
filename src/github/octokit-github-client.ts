@@ -1298,7 +1298,17 @@ export class OctokitGitHubClient implements GitHubClient {
   }
 
   async writeRepositoryFile(input: WriteRepositoryFileInput): Promise<GitHubFileWriteResult> {
-    return withGitHubRetry(() => this.writeRepositoryFileOnce(input));
+    let existingSha: string | undefined;
+    let contentsRead = false;
+    return withGitHubRetry(async () => {
+      if (!contentsRead) {
+        existingSha = await this.getExistingFileSha(input);
+        contentsRead = true;
+      }
+      // A lost PUT response may hide a committed write. Reuse the original
+      // precondition so retries cannot adopt a later file version.
+      return this.writeRepositoryFileOnce(input, existingSha);
+    });
   }
 
   async findPullRequest(
@@ -1331,19 +1341,21 @@ export class OctokitGitHubClient implements GitHubClient {
   }
 
   private async writeRepositoryFileOnce(
-    input: WriteRepositoryFileInput
+    input: WriteRepositoryFileInput,
+    existingSha: string | undefined
   ): Promise<GitHubFileWriteResult> {
-    const existingSha = await this.getExistingFileSha(input);
-    const response = await this.run(() =>
-      this.octokit.rest.repos.createOrUpdateFileContents({
-        branch: input.branch,
-        content: Buffer.from(input.content, UTF8_ENCODING).toString(BASE64_ENCODING),
-        message: input.message,
-        owner: input.owner,
-        path: input.path,
-        repo: input.repo,
-        ...(existingSha === undefined ? {} : { sha: existingSha })
-      })
+    const response = await this.atEndpoint("PUT", "/repos/{owner}/{repo}/contents/{path}", () =>
+      this.run(() =>
+        this.octokit.rest.repos.createOrUpdateFileContents({
+          branch: input.branch,
+          content: Buffer.from(input.content, UTF8_ENCODING).toString(BASE64_ENCODING),
+          message: input.message,
+          owner: input.owner,
+          path: input.path,
+          repo: input.repo,
+          ...(existingSha === undefined ? {} : { sha: existingSha })
+        })
+      )
     );
     const record = asRecord(response);
     const content = asRecord(record.content);
@@ -1405,13 +1417,15 @@ export class OctokitGitHubClient implements GitHubClient {
   }
 
   private async getExistingFileSha(input: WriteRepositoryFileInput): Promise<string | undefined> {
-    const data = await this.runNullable(() =>
-      this.octokit.rest.repos.getContent({
-        owner: input.owner,
-        path: input.path,
-        ref: input.branch,
-        repo: input.repo
-      })
+    const data = await this.atEndpoint("GET", "/repos/{owner}/{repo}/contents/{path}", () =>
+      this.runNullable(() =>
+        this.octokit.rest.repos.getContent({
+          owner: input.owner,
+          path: input.path,
+          ref: input.branch,
+          repo: input.repo
+        })
+      )
     );
 
     if (data === null || Array.isArray(data)) {

@@ -44,14 +44,14 @@ export const GradeWorkflowPanel = ({
             Grade workflow
           </h2>
           <p className="detail-panel__note">
-            Workflow changes are not saved in this version. Saving to the template repository will
-            be added in a later slice.
+            Preview and confirm changes to commit the workflow to this assignment's template
+            repository branch.
           </p>
         </div>
         <button
           className="secondary-action"
           type="button"
-          disabled={!isConfigured || isLoading}
+          disabled={!isConfigured || isLoading || isPushing}
           onClick={onViewWorkflow}
         >
           {isLoading ? "Loading workflow..." : "View workflow"}
@@ -59,7 +59,7 @@ export const GradeWorkflowPanel = ({
         <button
           className="secondary-action"
           type="button"
-          disabled={!isConfigured || isReplacingManagedWorkflow}
+          disabled={!isConfigured || isReplacingManagedWorkflow || isLoading || isPushing}
           onClick={onReplaceManagedWorkflow}
         >
           {isReplacingManagedWorkflow
@@ -89,13 +89,17 @@ export const GradeWorkflowPanel = ({
             <textarea
               aria-label="Grade workflow draft"
               value={draft}
+              disabled={isLoading || isPushing}
               onChange={(event) => onDraftChange(event.target.value)}
               rows={16}
             />
           ) : null}
           {preview === null ? null : (
             <>
-              <p className={preview.status === "ready" ? "detail-panel__note" : "error-message"}>
+              <p
+                className={preview.status === "ready" ? "detail-panel__note" : "error-message"}
+                role={preview.status === "ready" ? undefined : "alert"}
+              >
                 {preview.diagnostics.map((item) => item.message).join(" ") ||
                   `${preview.operation} ready`}
               </p>

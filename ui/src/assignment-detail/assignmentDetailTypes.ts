@@ -109,6 +109,7 @@ export interface AssignmentDetailStudentReports {
 
 export interface AssignmentDetailApplyState {
   readonly status: string | null;
+  readonly savedDiagnostics?: readonly AssignmentDetailDiagnostic[];
 }
 
 export interface AssignmentDetailAction {

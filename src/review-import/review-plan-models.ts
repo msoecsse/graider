@@ -53,6 +53,8 @@ export interface FindingPlan {
   readonly key: string;
   readonly status: ImportStatus;
   readonly duplicate: boolean;
+  /** Persisted provenance takes precedence if the key is also reserved in this batch. */
+  readonly duplicateSource: "persisted" | "batch" | null;
   readonly rubric: RubricMapping;
   readonly anchor: AnchorPlan;
   readonly diagnostics: readonly ReviewDiagnostic[];

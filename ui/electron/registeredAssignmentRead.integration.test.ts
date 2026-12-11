@@ -26,6 +26,9 @@ import {
   recordSuccessfulDownloadLocators
 } from "./localRepositoryLocator.js";
 import { getAssignmentDetail } from "./assignmentDetailRunner.js";
+import { runDashboardCommand } from "./dashboardRunner.js";
+import { getAssignmentRepositoryMappings } from "./assignmentRepositoryMappingsRunner.js";
+import { getStudentRepositoryAccessPageStatus } from "./studentRepositoryAccessPageService.js";
 import { getAssignmentGroupConfig } from "./assignmentGroupConfigService.js";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -62,11 +65,18 @@ const commit = async (root: string) => {
   ]);
   return git(root, ["rev-parse", "HEAD"]);
 };
-const fixture = async (managed = false) => {
+const fixture = async (managed = false, secondAssignment = false) => {
   const f = await managedOperationalFixture();
   roots.push(f.root);
   vi.mocked(createRemoteRepositoryReader).mockReturnValue(f.reader);
   addAssignment(f.writer, "lab01");
+  if (secondAssignment) addAssignment(f.writer, "lab02");
+  fs.appendFileSync(
+    path.join(f.writer, "course.yml"),
+    "notifications:\n  student_access_pages:\n    repository: fixture/pages\n    base_url: https://fixture.github.io/pages\n    branch: main\n"
+  );
+  const pagesRepositoryFolderPath = path.join(f.root, "pages");
+  fs.mkdirSync(pagesRepositoryFolderPath);
   const studentCount = 47;
   const students = Array.from({ length: studentCount }, (_, index) => ({
     studentId: `s${index}`,
@@ -91,6 +101,7 @@ const fixture = async (managed = false) => {
       target_id: s.studentId,
       mode: "individual",
       repository_name: s.repositoryName,
+      html_url: `https://github.com/fixture/${s.repositoryName}`,
       clone_url: `https://github.com/fixture/${s.repositoryName}.git`,
       section_ids: ["001"],
       student_ids: [s.studentId],
@@ -101,7 +112,8 @@ const fixture = async (managed = false) => {
       student_id: s.studentId,
       github_username: s.githubUsername,
       target_id: s.studentId,
-      repository_name: s.repositoryName
+      repository_name: s.repositoryName,
+      html_url: `https://github.com/fixture/${s.repositoryName}`
     })),
     diagnostics: []
   });
@@ -180,7 +192,8 @@ const fixture = async (managed = false) => {
   const runner = createManagedCourseProcessRunner(async (input) => {
     const download = input.args[1] === "download-repositories";
     expect(input.cwd).toBe(download && !managed ? f.legacy : f.cache);
-    if (!download) expect(input.env).not.toHaveProperty("GRAIDER_GITHUB_TOKEN");
+    if (input.args[0] === "dashboard") expect(input.env?.GRAIDER_GITHUB_TOKEN).toBe("");
+    else if (!download) expect(input.env).not.toHaveProperty("GRAIDER_GITHUB_TOKEN");
     launches.push({
       cwd: input.cwd,
       source: input.env?.GRAIDER_MANAGED_COURSE_SOURCE,
@@ -201,15 +214,38 @@ const fixture = async (managed = false) => {
                 destination: input.args[4]
               })
             ]
-          : [path.resolve("../src/cli/index.ts"), ...input.args])
+          : input.args[0] === "dashboard"
+            ? [
+                "--eval",
+                `import(${JSON.stringify(pathToFileURL(path.resolve("../src/cli/commands/dashboard.command.ts")).href)}).then(async ({ runDashboardCommand }) => {
+                const githubClient = new Proxy({}, { get: () => () => { throw new Error("Remote reads forbidden in cache regression"); } });
+                const result = await runDashboardCommand({ cwd: process.cwd(), options: { json: true }, env: {}, githubClient });
+                process.stdout.write(JSON.stringify(result));
+              });`
+              ]
+            : [path.resolve("../src/cli/index.ts"), ...input.args])
       ],
-      { cwd: input.cwd, env: input.env }
+      {
+        cwd: input.cwd,
+        // Keep subprocess caches in the disposable fixture despite the minimal environment.
+        env: { ...input.env, TMPDIR: f.root, TEMP: f.root, TMP: f.root }
+      }
     );
     return { exitCode: 0, stdout: result.stdout, stderr: result.stderr, error: null };
   });
   ipc.handle(IPC_CHANNELS.getAssignmentDetail, (_event, request: AssignmentDetailRequest) =>
     getAssignmentDetail(request, { env: {}, runner })
   );
+  ipc.handle(IPC_CHANNELS.getStudentRepositoryAccessPageStatus, async (_event, request) => {
+    const mappings = await getAssignmentRepositoryMappings({ ...request, runner });
+    return {
+      ...mappings,
+      accessPage: await getStudentRepositoryAccessPageStatus(
+        { ...request, pagesRepositoryFolderPath },
+        mappings
+      )
+    };
+  });
   ipc.handle(
     IPC_CHANNELS.downloadAssignmentRepositories,
     async (_event, request: AssignmentRepositoryDownloadRequest) => {
@@ -287,9 +323,122 @@ const fixture = async (managed = false) => {
     writeManifest,
     students,
     studentCount,
-    launches
+    launches,
+    runner
   };
 };
+
+it.each(["applied", "partially_applied", "unknown"] as const)(
+  "shows verified registered runtime Apply state in the cached dashboard without remote reads (%s)",
+  async (applyState) => {
+    const f = await fixture(false, true);
+    f.writeManifest();
+    if (applyState === "partially_applied") {
+      const saved = parse(fs.readFileSync(f.manifestPath, "utf8")) as Record<string, unknown>;
+      f.writeManifest(
+        stringify({
+          ...saved,
+          diagnostics: [
+            {
+              code: "workflow_deployment_forbidden",
+              severity: "error",
+              message: "Workflow setup requires authorization.",
+              context: { operationType: "ensure_managed_grading_workflow" }
+            }
+          ]
+        })
+      );
+    }
+    if (applyState === "unknown")
+      fs.appendFileSync(path.join(f.legacy, "course.yml"), "\n# unpublished local metadata\n");
+    const authentications = f.authenticate.mock.calls.length;
+    const manifestBefore = fs.readFileSync(f.manifestPath, "utf8");
+    const result = await f.guard.read(
+      "registered",
+      f.legacy,
+      async (context) => {
+        if (!context) throw new Error("Missing cached course context");
+        return managedCourseOperation.run(context, () =>
+          runDashboardCommand({
+            courseFolder: {
+              id: "registered",
+              path: context.courseFolderPath,
+              displayAlias: null,
+              lastOpenedAt: "",
+              lastRefreshedAt: null,
+              lastDashboardStatus: null
+            },
+            token: "",
+            runner: f.runner,
+            env: {}
+          })
+        );
+      },
+      { channel: IPC_CHANNELS.refreshCourseDisplay, fields: {} }
+    );
+    expect(result.dashboard?.cards).toMatchObject([
+      {
+        assignments: [
+          { slug: "lab01", applyState, needsAttention: applyState === "partially_applied" },
+          { slug: "lab02", applyState: applyState === "unknown" ? "unknown" : "not_applied" }
+        ],
+        recentAssignments: [
+          { slug: "lab01", applyState },
+          { slug: "lab02", applyState: applyState === "unknown" ? "unknown" : "not_applied" }
+        ]
+      }
+    ]);
+    expect(f.authenticate).toHaveBeenCalledTimes(authentications);
+    expect(fs.readFileSync(f.manifestPath, "utf8")).toBe(manifestBefore);
+  },
+  GIT_INTEGRATION_TIMEOUT_MS
+);
+
+it.each([false, true])(
+  "reads all 47 access links from verified Apply runtime evidence (managed=%s)",
+  async (managed) => {
+    const f = await fixture(managed);
+    f.writeManifest();
+    const before = fs.readFileSync(f.manifestPath, "utf8");
+    const result = await f.call(IPC_CHANNELS.getStudentRepositoryAccessPageStatus);
+    expect(result).toMatchObject({ manifestStatus: "present" });
+    const mappings = (result as { mappings: readonly { repositoryUrl: string | null }[] }).mappings;
+    expect(mappings).toHaveLength(f.studentCount);
+    expect(mappings.every((mapping) => mapping.repositoryUrl !== null)).toBe(true);
+    expect(result).toMatchObject({
+      accessPage: {
+        summary: {
+          activeStudents: f.studentCount,
+          includedStudents: f.studentCount,
+          missingRepository: 0
+        }
+      }
+    });
+    expect(fs.readFileSync(f.manifestPath, "utf8")).toBe(before);
+  },
+  GIT_INTEGRATION_TIMEOUT_MS
+);
+
+it.each(["dirty", "unpublished", "hardlink"] as const)(
+  "does not use unverified %s registered evidence for access links",
+  async (kind) => {
+    const f = await fixture();
+    f.writeManifest();
+    if (kind === "hardlink") fs.linkSync(f.manifestPath, path.join(f.root, "manifest-link.yml"));
+    else {
+      fs.appendFileSync(path.join(f.legacy, "course.yml"), "\n# unverified faculty metadata\n");
+      if (kind === "unpublished") await commit(f.legacy);
+    }
+    if (kind === "hardlink")
+      await expect(f.call(IPC_CHANNELS.getStudentRepositoryAccessPageStatus)).rejects.toThrow();
+    else {
+      const result = await f.call(IPC_CHANNELS.getStudentRepositoryAccessPageStatus);
+      expect(result).toMatchObject({ manifestStatus: "unavailable", mappings: [] });
+      expect(JSON.stringify(result)).not.toContain("Repositories have not been created");
+    }
+  },
+  GIT_INTEGRATION_TIMEOUT_MS
+);
 
 it.each([false, true])(
   "keeps grading available after a successful download of 47 submissions (managed=%s)",
@@ -403,12 +552,107 @@ it.each([false, true])(
       })
     );
     const before = fs.readFileSync(f.manifestPath, "utf8");
-    expect(await f.open()).toMatchObject({
-      detail: { applyState: { status: "partially_applied" } }
+    const result = await f.open();
+    expect(result).toMatchObject({
+      detail: {
+        applyState: {
+          status: "partially_applied",
+          savedDiagnostics: [
+            expect.objectContaining({
+              code: "workflow_deployment_forbidden",
+              context: expect.objectContaining({ operationType: "ensure_managed_grading_workflow" })
+            })
+          ]
+        }
+      }
+    });
+    expect(result).not.toMatchObject({
+      detail: {
+        diagnostics: expect.arrayContaining([
+          expect.objectContaining({ code: "workflow_deployment_forbidden" })
+        ])
+      }
     });
     expect(fs.readFileSync(f.manifestPath, "utf8")).toBe(before);
     f.writeManifest();
     expect(await f.open()).toMatchObject({ detail: { applyState: { status: "applied" } } });
+  },
+  GIT_INTEGRATION_TIMEOUT_MS
+);
+
+it.each([false, true])(
+  "scopes saved failures to the selected cached assignment (managed=%s)",
+  async (managed) => {
+    const f = await fixture(managed, true);
+    f.writeManifest();
+    const saved = parse(fs.readFileSync(f.manifestPath, "utf8")) as Record<string, unknown>;
+    f.writeManifest(
+      stringify({
+        ...saved,
+        diagnostics: [
+          {
+            code: "github_api_error",
+            severity: "error",
+            message: "DO NOT DISPLAY provider text",
+            context: { operationType: "enable_actions", repositoryName: "lab01-student0" }
+          }
+        ]
+      })
+    );
+    const result = await f.open();
+    expect(result).toMatchObject({
+      detail: {
+        applyState: {
+          status: "partially_applied",
+          savedDiagnostics: [
+            expect.objectContaining({
+              context: expect.objectContaining({ repositoryName: "lab01-student0" })
+            })
+          ]
+        }
+      }
+    });
+    expect(await f.open("lab02")).toMatchObject({
+      detail: { applyState: { status: "not_applied" } }
+    });
+    expect(JSON.stringify(result)).not.toContain("DO NOT DISPLAY");
+    expect(f.authenticate).not.toHaveBeenCalled();
+  },
+  GIT_INTEGRATION_TIMEOUT_MS
+);
+
+it.each(["source", "cache", "account"] as const)(
+  "discards saved evidence when %s changes during its guarded read",
+  async (change) => {
+    const f = await fixture();
+    f.writeManifest();
+    const original = fs.readFileSync;
+    let observed = false;
+    const spy = vi
+      .spyOn(fs, "readFileSync")
+      .mockImplementation((...args: Parameters<typeof fs.readFileSync>) => {
+        const value = original(...args);
+        if (!observed && args[0] === f.manifestPath) {
+          observed = true;
+          if (change === "account") f.switchAccount(null);
+          else
+            fs.appendFileSync(
+              path.join(change === "source" ? f.legacy : f.cache, "course.yml"),
+              "\n# changed during read\n"
+            );
+        }
+        return value;
+      });
+    try {
+      if (change === "source") {
+        const result = await f.open();
+        expect(result).toMatchObject({ detail: { applyState: { status: "unknown" } } });
+        expect(JSON.stringify(result)).not.toContain("savedDiagnostics");
+      } else await expect(f.open()).rejects.toThrow();
+      expect(observed).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
   },
   GIT_INTEGRATION_TIMEOUT_MS
 );

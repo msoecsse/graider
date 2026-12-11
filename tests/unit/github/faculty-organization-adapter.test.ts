@@ -86,7 +86,7 @@ describe("faculty organization transport", () => {
 
   it("retains the current discovery OAuth scopes and setup behavior", () => {
     const scopes = readFileSync("ui/electron/githubOAuthNetwork.ts", "utf8");
-    expect(scopes).toContain('["read:org", "repo"]');
+    expect(scopes).toContain('["read:org", "repo", "workflow"]');
     for (const file of [
       "ui/electron/githubOAuthSession.ts",
       "ui/electron/main.ts",

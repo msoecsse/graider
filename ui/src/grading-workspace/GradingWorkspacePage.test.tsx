@@ -373,6 +373,49 @@ describe("GradingWorkspacePage source viewer", () => {
     expect(screen.getByTestId("mock-monaco")).not.toHaveTextContent("ada:class ada {}");
   });
 
+  it.each([true, false])(
+    "scopes restored editor state to the source submission revision (matching=%s)",
+    async (matching) => {
+      const commitLength = 40;
+      const sourceRevision = "a".repeat(commitLength);
+      const viewRevision = matching ? sourceRevision : "b".repeat(commitLength);
+      const scrollTop = 123;
+      const viewState = {
+        scrollTop,
+        cursor: { file: "src/Main.java", line: 1, column: 2 }
+      };
+      const pendingSnapshot = deferred<ReturnType<typeof snapshot>>();
+      const saveView = vi.fn().mockResolvedValue({ status: "success", studentId: "ada" });
+      setApis(
+        vi.fn().mockResolvedValue(workspace()),
+        vi.fn().mockResolvedValue({ ...source("ada"), documentRevision: sourceRevision }),
+        vi.fn().mockResolvedValue({
+          status: "success",
+          studentId: "ada",
+          submissionCommitSha: viewRevision,
+          gradingStatus: "not_started",
+          viewState
+        }),
+        saveView,
+        vi.fn().mockReturnValue(pendingSnapshot.promise)
+      );
+      const rendered = render(<GradingWorkspacePage request={REQUEST} />);
+      const viewer = await screen.findByTestId("mock-monaco");
+      await act(async () => pendingSnapshot.resolve(snapshot("ada")));
+      if (matching) {
+        expect(viewer).toHaveTextContent(JSON.stringify(viewState));
+      } else {
+        expect(viewer).not.toHaveTextContent(JSON.stringify(viewState));
+        expect(screen.getByText(/submission changed/iu)).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "Mark Complete" })).toBeDisabled();
+        fireEvent.click(screen.getByRole("button", { name: "Move ada once" }));
+        rendered.unmount();
+        await act(async () => {});
+        expect(saveView).not.toHaveBeenCalled();
+      }
+    }
+  );
+
   it("does not restore a stale prior-student view-state response into the current student", async () => {
     const adaView = deferred<{
       status: "success";
@@ -735,11 +778,16 @@ describe("GradingWorkspacePage grading snapshot", () => {
     render(<GradingWorkspacePage request={REQUEST} />);
 
     expect(await screen.findByText("73.25 / 100")).toBeInTheDocument();
-    expect(loadSnapshot).toHaveBeenCalledWith({ ...REQUEST, studentId: "ada" });
+    expect(loadSnapshot).toHaveBeenCalledWith({
+      ...REQUEST,
+      studentId: "ada",
+      snapshotPurpose: "selected-student"
+    });
     expect(Object.keys(loadSnapshot.mock.calls[0]?.[0] as object).sort()).toEqual([
       "assignmentSlug",
       "courseFolderId",
       "courseFolderPath",
+      "snapshotPurpose",
       "studentId",
       "termCode"
     ]);
@@ -1712,7 +1760,11 @@ describe("GradingWorkspacePage comment application", () => {
       studentId: "ada",
       comment: oneShot
     });
-    expect(loadSnapshot).toHaveBeenLastCalledWith({ ...REQUEST, studentId: "ada" });
+    expect(loadSnapshot).toHaveBeenLastCalledWith({
+      ...REQUEST,
+      studentId: "ada",
+      snapshotPurpose: "selected-student"
+    });
     expect(screen.getByRole("heading", { name: "Comments · grace" })).toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue("Grace draft");
     expect(screen.getByRole("textbox", { name: "Comment" })).toHaveValue("");
@@ -1812,7 +1864,11 @@ describe("GradingWorkspacePage comment application", () => {
         sourceLocation: { file: "src/Main.java", startLine: 2, endLine: 5 }
       }
     });
-    expect(loadSnapshot).toHaveBeenNthCalledWith(2, { ...REQUEST, studentId: "ada" });
+    expect(loadSnapshot).toHaveBeenNthCalledWith(2, {
+      ...REQUEST,
+      studentId: "ada",
+      snapshotPurpose: "selected-student"
+    });
     expect(Object.keys(addComment.mock.calls[0]?.[0] as object).sort()).toEqual([
       "assignmentSlug",
       "comment",
@@ -2126,7 +2182,11 @@ describe("GradingWorkspacePage comment application", () => {
         cursor: { file: "src/Main.java", line: 1, column: 4 }
       }
     });
-    expect(loadSnapshot).toHaveBeenNthCalledWith(3, { ...REQUEST, studentId: "ada" });
+    expect(loadSnapshot).toHaveBeenNthCalledWith(3, {
+      ...REQUEST,
+      studentId: "ada",
+      snapshotPurpose: "selected-student"
+    });
     expect(screen.getByTestId("mock-monaco")).toHaveTextContent("grace:");
     expect(screen.getByTestId("mock-annotations")).toHaveTextContent("[]");
     fireEvent.click(screen.getByRole("button", { name: /ada · Section 001/u }));
@@ -2229,7 +2289,11 @@ describe("GradingWorkspacePage comment application", () => {
         appliedComments: []
       })
     );
-    expect(loadSnapshot).toHaveBeenNthCalledWith(3, { ...REQUEST, studentId: "ada" });
+    expect(loadSnapshot).toHaveBeenNthCalledWith(3, {
+      ...REQUEST,
+      studentId: "ada",
+      snapshotPurpose: "selected-student"
+    });
     expect(saveView).not.toHaveBeenCalled();
     expect(screen.getByText("80 / 100", { selector: ".grading-score-total" })).toBeInTheDocument();
     expect(screen.getByText(graceComment.text)).toBeInTheDocument();
@@ -2617,7 +2681,11 @@ describe("GradingWorkspacePage applied comment editing and deletion", () => {
         sourceLocation: anchored.sourceLocation
       }
     });
-    expect(loadSnapshot).toHaveBeenNthCalledWith(2, { ...REQUEST, studentId: "ada" });
+    expect(loadSnapshot).toHaveBeenNthCalledWith(2, {
+      ...REQUEST,
+      studentId: "ada",
+      snapshotPurpose: "selected-student"
+    });
     expect(screen.getByTestId("mock-annotations")).toHaveTextContent(retained.text);
     expect(screen.getByTestId("mock-annotations")).toHaveTextContent(
       JSON.stringify(anchored.sourceLocation)
@@ -2651,7 +2719,11 @@ describe("GradingWorkspacePage applied comment editing and deletion", () => {
       }
     });
     expect(editComment).toHaveBeenCalledTimes(2);
-    expect(loadSnapshot).toHaveBeenNthCalledWith(3, { ...REQUEST, studentId: "ada" });
+    expect(loadSnapshot).toHaveBeenNthCalledWith(3, {
+      ...REQUEST,
+      studentId: "ada",
+      snapshotPurpose: "selected-student"
+    });
     expect(screen.getByTestId("mock-annotations")).toHaveTextContent(moved.text);
     expect(screen.getByTestId("mock-annotations")).toHaveTextContent(
       JSON.stringify(moved.sourceLocation)
@@ -2735,7 +2807,11 @@ describe("GradingWorkspacePage applied comment editing and deletion", () => {
     });
     expect(editComment.mock.calls[0]?.[0].replacement).not.toHaveProperty("sourceLocation");
     expect(editComment.mock.calls[0]?.[0].replacement).not.toHaveProperty("rubricCategoryId");
-    expect(loadSnapshot).toHaveBeenNthCalledWith(2, { ...REQUEST, studentId: "ada" });
+    expect(loadSnapshot).toHaveBeenNthCalledWith(2, {
+      ...REQUEST,
+      studentId: "ada",
+      snapshotPurpose: "selected-student"
+    });
     expect(screen.getByTestId("mock-annotations")).toHaveTextContent("[]");
 
     fireEvent.click(screen.getByRole("button", { name: "Edit comment: Original feedback" }));
@@ -2767,7 +2843,11 @@ describe("GradingWorkspacePage applied comment editing and deletion", () => {
         sourceLocation: anchored.sourceLocation
       }
     });
-    expect(loadSnapshot).toHaveBeenNthCalledWith(3, { ...REQUEST, studentId: "ada" });
+    expect(loadSnapshot).toHaveBeenNthCalledWith(3, {
+      ...REQUEST,
+      studentId: "ada",
+      snapshotPurpose: "selected-student"
+    });
     expect(screen.getByTestId("mock-annotations")).toHaveTextContent("Original feedback");
     expect(screen.getByTestId("mock-annotations")).toHaveTextContent(
       JSON.stringify(anchored.sourceLocation)
@@ -3593,10 +3673,11 @@ describe("comment mutation viewer identity", () => {
         comments = comments.filter(({ id }) => id !== commentId);
         return success();
       });
+      const commitLength = 40;
       const loadSource = vi.fn().mockResolvedValue({
         ...source("ada"),
         documents: ["report.pdf", "report.docx"],
-        documentRevision: "same-revision"
+        documentRevision: "a".repeat(commitLength)
       });
       setApis(
         vi.fn().mockResolvedValue({
@@ -4363,66 +4444,312 @@ it("applies first and last name sorts immediately and keeps selection", async ()
   rememberStudentSort({ key: "default", direction: "ascending" });
 });
 
-it("refreshes the shared Graded and Ready to Publish score when completed feedback is edited", async () => {
-  let deduction = 5;
-  const currentSnapshot = () => ({
-    ...snapshot("ada", "complete"),
-    appliedComments: [
-      { id: "comment", text: "Existing feedback", deduction, rubricCategoryId: "quality" }
-    ],
-    grade: {
-      ...snapshot("ada").grade,
-      totalScore: 100 - deduction,
-      categories: [
-        {
-          id: "quality",
-          name: "Quality",
-          score: 100 - deduction,
-          pointsPossible: 100,
-          categorizedCommentAdjustmentTotal: -deduction,
-          manualAdjustmentTotal: 0
+it.each(["courseFolderId", "courseFolderPath", "termCode", "assignmentSlug"] as const)(
+  "scopes completed-grade summary caches to %s when the student id is reused",
+  async (field) => {
+    const originalScore = 95;
+    const nextScore = 85;
+    const rubricPoints = 100;
+    const changedRequest = { ...REQUEST, [field]: `${REQUEST[field]}-other` };
+    const loadSnapshot = vi.fn((request: typeof REQUEST & { studentId: string }) =>
+      Promise.resolve({
+        ...snapshot(request.studentId, "complete"),
+        grade: {
+          ...snapshot(request.studentId).grade,
+          totalScore: request[field] === REQUEST[field] ? originalScore : nextScore,
+          categories: [
+            {
+              id: "quality",
+              name: "Quality",
+              pointsPossible: rubricPoints,
+              score: request[field] === REQUEST[field] ? originalScore : nextScore,
+              categorizedCommentAdjustmentTotal: 0,
+              manualAdjustmentTotal: 0
+            }
+          ]
         }
-      ]
-    }
-  });
-  const edit = vi.fn().mockImplementation(() => {
-    deduction = 15;
-    return Promise.resolve({
-      status: "success",
-      studentId: "ada",
-      gradingStatus: "complete",
-      appliedComments: currentSnapshot().appliedComments
-    });
-  });
+      })
+    );
+    setApis(
+      vi
+        .fn()
+        .mockResolvedValue(
+          workspace([{ studentId: "ada", section: "001", gradingStatus: "complete" }])
+        ),
+      vi.fn().mockResolvedValue(source("ada")),
+      undefined,
+      undefined,
+      loadSnapshot
+    );
+    const rendered = render(<GradingWorkspacePage request={REQUEST} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Graded 1" }));
+    await waitFor(() =>
+      expect(screen.getByRole("region", { name: "Completed grades" })).toHaveTextContent(
+        `${originalScore} / 100`
+      )
+    );
+    rendered.rerender(<GradingWorkspacePage request={changedRequest} />);
+    await waitFor(() =>
+      expect(screen.getByRole("region", { name: "Completed grades" })).toHaveTextContent(
+        `${nextScore} / 100`
+      )
+    );
+    expect(screen.getByRole("region", { name: "Completed grades" })).not.toHaveTextContent(
+      `${originalScore} / 100`
+    );
+  }
+);
+
+it("invalidates cached completed scores after pulling a newer submission", async () => {
+  const originalScore = 95;
+  const nextScore = 85;
+  let updated = false;
+  const loadSnapshot = vi.fn(() =>
+    Promise.resolve({
+      ...snapshot("ada", "complete"),
+      grade: {
+        ...snapshot("ada").grade,
+        finalScoreOverride: updated ? nextScore : originalScore,
+        totalScore: updated ? nextScore : originalScore
+      }
+    })
+  );
   setApis(
-    vi.fn().mockResolvedValue({
-      ...workspace([{ studentId: "ada", section: "001", gradingStatus: "complete" }]),
-      rubric: [{ id: "quality", name: "Quality", points: 100 }]
-    }),
+    vi
+      .fn()
+      .mockResolvedValue(
+        workspace([{ studentId: "ada", section: "001", gradingStatus: "complete" }])
+      ),
     vi.fn().mockResolvedValue(source("ada")),
     undefined,
     undefined,
-    vi.fn().mockImplementation(() => Promise.resolve(currentSnapshot())),
-    undefined,
-    undefined,
-    edit
+    loadSnapshot
   );
+  Object.assign(window.graiderUI, {
+    pullLatestGradingStudentChanges: vi.fn(async () => {
+      updated = true;
+      return { status: "success" };
+    })
+  });
   render(<GradingWorkspacePage request={REQUEST} />);
   fireEvent.click(await screen.findByRole("button", { name: "Graded 1" }));
-  const summary = await screen.findByRole("region", { name: "Completed grades" });
-  await waitFor(() => expect(summary).toHaveTextContent("95 / 100"));
-  fireEvent.click(await screen.findByRole("button", { name: "Edit comment: Existing feedback" }));
-  fireEvent.change(screen.getByRole("spinbutton", { name: "Deduction" }), {
-    target: { value: "15" }
-  });
-  fireEvent.click(screen.getByRole("button", { name: "Save comment" }));
-  await waitFor(() => expect(summary).toHaveTextContent("85 / 100"));
-  expect(summary).not.toHaveTextContent("95 / 100");
-  fireEvent.click(screen.getByRole("button", { name: "Publish 1 report" }));
-  expect(await screen.findByRole("table", { name: "Students ready to publish" })).toHaveTextContent(
-    "85 / 100"
+  await waitFor(() =>
+    expect(screen.getByRole("region", { name: "Completed grades" })).toHaveTextContent(
+      `${originalScore} / 100`
+    )
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Pull latest changes" }));
+  await waitFor(() =>
+    expect(screen.getByRole("region", { name: "Completed grades" })).toHaveTextContent(
+      `${nextScore} / 100`
+    )
+  );
+  expect(screen.getByRole("region", { name: "Completed grades" })).not.toHaveTextContent(
+    `${originalScore} / 100`
   );
 });
+
+it.each(["save", "reload", "save_failure", "reload_failure"] as const)(
+  "does not apply an old assignment's saved-feedback reload to a newer assignment with the same student (%s)",
+  async (pendingStage) => {
+    const originalScore = 95;
+    const nextScore = 85;
+    const makeSnapshot = (request: typeof REQUEST) => ({
+      ...snapshot("ada", "complete"),
+      appliedComments: [
+        {
+          id: "feedback",
+          text:
+            request.assignmentSlug === REQUEST.assignmentSlug
+              ? "Original assignment feedback"
+              : "New assignment feedback",
+          deduction: 1
+        }
+      ],
+      grade: {
+        ...snapshot("ada").grade,
+        finalScoreOverride:
+          request.assignmentSlug === REQUEST.assignmentSlug ? originalScore : nextScore,
+        totalScore: request.assignmentSlug === REQUEST.assignmentSlug ? originalScore : nextScore
+      }
+    });
+    const mutation = deferred<
+      | {
+          status: "success";
+          studentId: string;
+          gradingStatus: "complete";
+          appliedComments: readonly unknown[];
+        }
+      | { status: "submission_changed" }
+    >();
+    const saved = {
+      status: "success" as const,
+      studentId: "ada",
+      gradingStatus: "complete" as const,
+      appliedComments: []
+    };
+    const reloading = pendingStage === "reload" || pendingStage === "reload_failure";
+    const oldReload = deferred<
+      ReturnType<typeof makeSnapshot> | { status: "submission_changed" }
+    >();
+    let savedOriginal = false;
+    const edit = vi.fn().mockReturnValue(mutation.promise);
+    const loadSnapshot = vi.fn((request: typeof REQUEST) =>
+      reloading && savedOriginal && request.assignmentSlug === REQUEST.assignmentSlug
+        ? oldReload.promise
+        : Promise.resolve(makeSnapshot(request))
+    );
+    setApis(
+      vi
+        .fn()
+        .mockResolvedValue(
+          workspace([{ studentId: "ada", section: "001", gradingStatus: "complete" }])
+        ),
+      vi.fn().mockResolvedValue(source("ada")),
+      undefined,
+      undefined,
+      loadSnapshot,
+      undefined,
+      undefined,
+      edit
+    );
+    const rendered = render(<GradingWorkspacePage request={REQUEST} />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Edit comment: Original assignment feedback" })
+    );
+    fireEvent.change(screen.getByRole("textbox", { name: "Comment" }), {
+      target: { value: "Saved old feedback" }
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save comment" }));
+    await waitFor(() => expect(edit).toHaveBeenCalledOnce());
+    expect(edit).toHaveBeenCalledWith(expect.objectContaining({ ...REQUEST, studentId: "ada" }));
+    if (reloading) {
+      savedOriginal = true;
+      await act(async () => mutation.resolve(saved));
+      await waitFor(() =>
+        expect(loadSnapshot).toHaveBeenLastCalledWith({
+          ...REQUEST,
+          studentId: "ada",
+          snapshotPurpose: "selected-student"
+        })
+      );
+    }
+    const nextRequest = { ...REQUEST, assignmentSlug: "lab2" };
+    rendered.rerender(<GradingWorkspacePage request={nextRequest} />);
+    await screen.findByRole("button", {
+      name: "Edit comment: New assignment feedback",
+      hidden: true
+    });
+    expect(loadSnapshot).toHaveBeenLastCalledWith({
+      ...nextRequest,
+      studentId: "ada",
+      snapshotPurpose: "selected-student"
+    });
+    await act(async () => {
+      if (reloading)
+        oldReload.resolve(
+          pendingStage === "reload_failure"
+            ? { status: "submission_changed" }
+            : makeSnapshot(REQUEST)
+        );
+      else
+        mutation.resolve(
+          pendingStage === "save_failure" ? { status: "submission_changed" } : saved
+        );
+    });
+    expect(loadSnapshot).toHaveBeenLastCalledWith({
+      ...nextRequest,
+      studentId: "ada",
+      snapshotPurpose: "selected-student"
+    });
+    expect(
+      screen.getByRole("button", { name: "Edit comment: New assignment feedback", hidden: true })
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Edit comment: Original assignment feedback" })
+    ).not.toBeInTheDocument();
+    expect(screen.getByText(`${nextScore} / 100`)).toBeInTheDocument();
+    expect(
+      screen.queryAllByText(/Existing grading state belongs to a different local submission/)
+    ).toHaveLength(0);
+  }
+);
+
+it.each(["success", "failure"] as const)(
+  "invalidates the shared completed score after saved feedback even when reload is %s",
+  async (reload) => {
+    let deduction = 5;
+    const currentSnapshot = () => ({
+      ...snapshot("ada", "complete"),
+      appliedComments: [
+        { id: "comment", text: "Existing feedback", deduction, rubricCategoryId: "quality" }
+      ],
+      grade: {
+        ...snapshot("ada").grade,
+        totalScore: 100 - deduction,
+        categories: [
+          {
+            id: "quality",
+            name: "Quality",
+            score: 100 - deduction,
+            pointsPossible: 100,
+            categorizedCommentAdjustmentTotal: -deduction,
+            manualAdjustmentTotal: 0
+          }
+        ]
+      }
+    });
+    const edit = vi.fn().mockImplementation(() => {
+      deduction = 15;
+      return Promise.resolve({
+        status: "success",
+        studentId: "ada",
+        gradingStatus: "complete",
+        appliedComments: currentSnapshot().appliedComments
+      });
+    });
+    setApis(
+      vi.fn().mockResolvedValue({
+        ...workspace([{ studentId: "ada", section: "001", gradingStatus: "complete" }]),
+        rubric: [{ id: "quality", name: "Quality", points: 100 }]
+      }),
+      vi.fn().mockResolvedValue(source("ada")),
+      undefined,
+      undefined,
+      vi
+        .fn()
+        .mockImplementation(() =>
+          deduction === 15 && reload === "failure"
+            ? Promise.reject(new Error("Local snapshot unavailable"))
+            : Promise.resolve(currentSnapshot())
+        ),
+      undefined,
+      undefined,
+      edit
+    );
+    render(<GradingWorkspacePage request={REQUEST} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Graded 1" }));
+    const summary = await screen.findByRole("region", { name: "Completed grades" });
+    await waitFor(() => expect(summary).toHaveTextContent("95 / 100"));
+    fireEvent.click(await screen.findByRole("button", { name: "Edit comment: Existing feedback" }));
+    fireEvent.change(screen.getByRole("spinbutton", { name: "Deduction" }), {
+      target: { value: "15" }
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save comment" }));
+    if (reload === "success") {
+      await waitFor(() => expect(summary).toHaveTextContent("85 / 100"));
+    } else {
+      await screen.findAllByText(
+        "The grading change was saved, but current grading details could not be reloaded safely."
+      );
+    }
+    expect(summary).not.toHaveTextContent("95 / 100");
+    fireEvent.click(screen.getByRole("button", { name: "Publish 1 report" }));
+    expect(
+      await screen.findByRole("table", { name: "Students ready to publish" })
+    ).toHaveTextContent(reload === "success" ? "85 / 100" : "Score unavailable");
+  }
+);
 
 it("reorders actual rows for four-column rosters with missing names instead of retaining roster indexes", async () => {
   const students = [
@@ -4577,9 +4904,192 @@ it.each(["to_grade", "graded"] as const)(
   }
 );
 
-it.each([false, true])(
-  "imports reviews at assignment level and refreshes comments/scores without resetting source or completing students (deferred modal=%s)",
-  async (deferModal) => {
+it.each(["assignment-loaded", "assignment-loading", "student-reselected"] as const)(
+  "ignores a delayed import refresh after the workspace selection changes (%s)",
+  async (transition) => {
+    HTMLDialogElement.prototype.showModal = vi.fn(function (this: HTMLDialogElement) {
+      this.setAttribute("open", "");
+    });
+    HTMLDialogElement.prototype.close = vi.fn();
+    const oldSnapshot = {
+      ...snapshot("ada", "in_progress"),
+      appliedComments: [
+        { id: "old-import", title: "A imported comment", text: "A feedback", deduction: 2 }
+      ],
+      grade: { ...snapshot("ada").grade, totalScore: 98 }
+    };
+    const currentSnapshot = {
+      ...snapshot("ada", "complete"),
+      appliedComments: [
+        { id: "current-comment", title: "Current comment", text: "Current feedback", deduction: 7 }
+      ],
+      grade: { ...snapshot("ada").grade, totalScore: 93, finalScoreOverride: 93 }
+    };
+    const importRefresh = deferred<typeof oldSnapshot>();
+    const selectedSnapshot = deferred<typeof currentSnapshot>();
+    const summarySnapshot = deferred<typeof currentSnapshot>();
+    let adaSnapshotRequests = 0;
+    const loadSnapshot = vi.fn(
+      ({ studentId, snapshotPurpose }: { studentId: string; snapshotPurpose: string }) => {
+        if (snapshotPurpose === "import-refresh") return importRefresh.promise;
+        if (snapshotPurpose === "background-summary") return summarySnapshot.promise;
+        if (studentId !== "ada") return Promise.resolve(snapshot(studentId));
+        adaSnapshotRequests += 1;
+        return adaSnapshotRequests === 1
+          ? Promise.resolve(snapshot("ada"))
+          : selectedSnapshot.promise;
+      }
+    );
+    setApis(
+      vi.fn().mockImplementation(({ assignmentSlug }: GradingWorkspacePrepareRequest) =>
+        Promise.resolve({
+          ...workspace([
+            { studentId: "ada", section: "001", gradingStatus: "not_started" },
+            { studentId: "grace", section: "002", gradingStatus: "not_started" }
+          ]),
+          assignment: { title: assignmentSlug, termCode: REQUEST.termCode, slug: assignmentSlug }
+        })
+      ),
+      vi
+        .fn()
+        .mockImplementation(({ studentId }: { studentId: string }) =>
+          Promise.resolve(source(studentId))
+        ),
+      undefined,
+      undefined,
+      loadSnapshot
+    );
+    Object.assign(window.graiderUI, {
+      chooseReviewImport: vi.fn().mockResolvedValue({
+        planId: "plan",
+        version: 1,
+        students: [{ studentId: "ada", githubUsername: "ada-gh", section: "001" }],
+        plan: {
+          schemaVersion: 1,
+          diagnostics: [],
+          summary: {
+            totalFiles: 1,
+            ready: 1,
+            warning: 0,
+            duplicate: 0,
+            invalid: 0,
+            unmatched: 0,
+            eligibleFindings: 1
+          },
+          reviews: [
+            {
+              filename: "ada.json",
+              status: "ready",
+              matchedStudent: { studentId: "ada", githubUsername: "ada-gh" },
+              diagnostics: [],
+              findingCounts: { duplicate: 0 },
+              findings: [
+                {
+                  key: "finding",
+                  finding: {
+                    id: "external-id",
+                    title: "A imported comment",
+                    text: "A feedback",
+                    deduction: 2
+                  },
+                  status: "ready",
+                  eligibleToApply: true,
+                  requiresApproval: false,
+                  rubric: { status: "general" },
+                  anchor: { status: "general" },
+                  diagnostics: []
+                }
+              ]
+            }
+          ]
+        }
+      }),
+      applyReviewImport: vi.fn().mockResolvedValue({
+        applied: 1,
+        duplicatesSkipped: 0,
+        failed: 0,
+        studentsAffected: 1,
+        outcomes: [
+          { studentId: "ada", findingKey: "finding", status: "applied", message: "Applied" }
+        ]
+      }),
+      closeReviewImport: vi.fn().mockResolvedValue(undefined)
+    });
+    const { rerender } = render(<GradingWorkspacePage request={REQUEST} />);
+    await screen.findByTestId("mock-monaco");
+    fireEvent.click(screen.getByRole("button", { name: "Import Reviews..." }));
+    const dialog = await screen.findByRole("dialog", { name: "Review Import Preview" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Apply Reviews" }));
+    await waitFor(() =>
+      expect(loadSnapshot).toHaveBeenCalledWith({
+        ...REQUEST,
+        studentId: "ada",
+        snapshotPurpose: "import-refresh"
+      })
+    );
+    const nextRequest =
+      transition === "student-reselected" ? REQUEST : { ...REQUEST, assignmentSlug: "lab2" };
+    if (transition === "student-reselected") {
+      await showAllStudents();
+      fireEvent.click(screen.getByRole("button", { name: /grace · Section 002/u }));
+      await waitFor(() => expect(screen.getByTestId("mock-monaco")).toHaveTextContent("grace:"));
+      fireEvent.click(screen.getByRole("button", { name: /ada · Section 001/u }));
+    } else {
+      rerender(<GradingWorkspacePage request={nextRequest} />);
+    }
+    await waitFor(() => expect(adaSnapshotRequests).toBe(2));
+    expect(loadSnapshot).toHaveBeenLastCalledWith({
+      ...nextRequest,
+      studentId: "ada",
+      snapshotPurpose: "selected-student"
+    });
+    if (transition !== "assignment-loading") {
+      await act(async () => selectedSnapshot.resolve(currentSnapshot));
+      expect(screen.getByText("Current comment")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Graded 1" }));
+      await waitFor(() =>
+        expect(loadSnapshot).toHaveBeenCalledWith({
+          ...nextRequest,
+          studentId: "ada",
+          snapshotPurpose: "background-summary"
+        })
+      );
+    }
+    await act(async () => importRefresh.resolve(oldSnapshot));
+    expect(
+      screen.queryByRole("button", { name: "Edit comment: A feedback" })
+    ).not.toBeInTheDocument();
+    if (transition === "assignment-loading") {
+      // A stale refresh must not advance the generation and reject this newer request.
+      await act(async () => selectedSnapshot.resolve(currentSnapshot));
+      fireEvent.click(await screen.findByRole("button", { name: "Graded 1" }));
+      await waitFor(() =>
+        expect(loadSnapshot).toHaveBeenCalledWith({
+          ...nextRequest,
+          studentId: "ada",
+          snapshotPurpose: "background-summary"
+        })
+      );
+    }
+    await act(async () => summarySnapshot.resolve(currentSnapshot));
+    expect(screen.getByText("Current comment")).toBeInTheDocument();
+    expect(
+      screen.getByText("Complete", { selector: ".grading-student-snapshot strong" })
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Graded 1" })).toBeInTheDocument();
+    expect(screen.getAllByText("93 / 100")).toHaveLength(2);
+    expect(screen.queryByText("98 / 100")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Edit comment: Current feedback" })).toBeEnabled();
+  }
+);
+
+it.each([
+  [false, false],
+  [true, false],
+  [false, true]
+] as const)(
+  "imports reviews at assignment level and refreshes comments/scores without resetting source or completing students (deferred modal=%s, reload failure=%s)",
+  async (deferModal, reloadFailure) => {
     let pendingDialog: HTMLDialogElement | undefined;
     HTMLDialogElement.prototype.showModal = vi.fn(function (this: HTMLDialogElement) {
       if (deferModal) {
@@ -4597,29 +5107,50 @@ it.each([false, true])(
       sourceLocation: { file: "src/Main.java", startLine: 1, endLine: 1 }
     };
     const loadSource = vi.fn().mockResolvedValue(source("ada"));
-    const loadSnapshot = vi
-      .fn()
-      .mockResolvedValueOnce(snapshot("ada"))
-      .mockResolvedValue({
-        ...snapshot("ada"),
-        appliedComments: [imported],
-        grade: {
-          ...snapshot("ada").grade,
-          categories: [
-            {
-              id: "quality",
-              name: "Quality",
-              pointsPossible: 100,
-              score: 100,
-              categorizedCommentAdjustmentTotal: 0,
-              manualAdjustmentTotal: 0
-            }
-          ],
-          totalScore: 98,
-          uncategorizedCommentAdjustmentTotal: -2
-        }
-      });
-    setApis(vi.fn().mockResolvedValue(workspace()), loadSource, undefined, undefined, loadSnapshot);
+    const initialScore = 100;
+    const initialSnapshot = {
+      ...snapshot("ada", reloadFailure ? "complete" : "not_started"),
+      grade: { ...snapshot("ada").grade, finalScoreOverride: initialScore }
+    };
+    const importedSnapshot = {
+      ...snapshot("ada"),
+      appliedComments: [imported],
+      grade: {
+        ...snapshot("ada").grade,
+        categories: [
+          {
+            id: "quality",
+            name: "Quality",
+            pointsPossible: 100,
+            score: 100,
+            categorizedCommentAdjustmentTotal: 0,
+            manualAdjustmentTotal: 0
+          }
+        ],
+        totalScore: 98,
+        uncategorizedCommentAdjustmentTotal: -2
+      }
+    };
+    const loadSnapshot = vi.fn(({ snapshotPurpose }: { snapshotPurpose: string }) =>
+      snapshotPurpose === "import-refresh"
+        ? reloadFailure
+          ? Promise.reject(new Error("Local reload failed"))
+          : Promise.resolve(importedSnapshot)
+        : Promise.resolve(initialSnapshot)
+    );
+    setApis(
+      vi
+        .fn()
+        .mockResolvedValue(
+          reloadFailure
+            ? workspace([{ studentId: "ada", section: "001", gradingStatus: "complete" }])
+            : workspace()
+        ),
+      loadSource,
+      undefined,
+      undefined,
+      loadSnapshot
+    );
     Object.assign(window.graiderUI, {
       chooseReviewImport: vi.fn().mockResolvedValue({
         planId: "plan",
@@ -4678,6 +5209,14 @@ it.each([false, true])(
     });
     render(<GradingWorkspacePage request={REQUEST} />);
     await screen.findByTestId("mock-monaco");
+    if (reloadFailure) {
+      fireEvent.click(screen.getByRole("button", { name: "Graded 1" }));
+      await waitFor(() =>
+        expect(screen.getByRole("region", { name: "Completed grades" })).toHaveTextContent(
+          `${initialScore} / 100`
+        )
+      );
+    }
     fireEvent.click(screen.getByRole("button", { name: "Select ada line" }));
     fireEvent.click(screen.getByRole("button", { name: "Import Reviews..." }));
     const applyReviews = async () => {
@@ -4701,16 +5240,38 @@ it.each([false, true])(
     }
     await applying;
     await screen.findByText("Review import results");
+    if (reloadFailure) {
+      await screen.findByText(
+        "Reviews were saved, but grading details could not be refreshed. Reopen the grading workspace to see them."
+      );
+      expect(
+        screen.getByRole("region", { name: "Completed grades", hidden: true })
+      ).not.toHaveTextContent(`${initialScore} / 100`);
+      expect(
+        screen.getByRole("region", { name: "Completed grades", hidden: true })
+      ).toHaveTextContent("Score unavailable");
+    }
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
-    expect(await screen.findByText("Imported title")).toBeInTheDocument();
-    expect(screen.getByText("98 / 100")).toBeInTheDocument();
-    expect(screen.getByTestId("mock-monaco")).toHaveTextContent("ada:class ada {}");
-    expect(loadSource).toHaveBeenCalledTimes(1);
-    expect(screen.getByText(/Selected source: src\/Main.java: 1/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Mark Complete" })).toBeEnabled();
-    fireEvent.click(screen.getByRole("button", { name: "Show comment location: Imported title" }));
-    expect(screen.getByTestId("mock-navigation")).toHaveTextContent('"startLine":1');
-    expect(screen.getByRole("button", { name: "Edit comment: Imported **body**" })).toBeEnabled();
+    if (!reloadFailure) {
+      expect(await screen.findByText("Imported title")).toBeInTheDocument();
+      expect(loadSnapshot).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ snapshotPurpose: "selected-student" })
+      );
+      expect(loadSnapshot).toHaveBeenLastCalledWith(
+        expect.objectContaining({ studentId: "ada", snapshotPurpose: "import-refresh" })
+      );
+      expect(screen.getByText("98 / 100")).toBeInTheDocument();
+      expect(screen.getByTestId("mock-monaco")).toHaveTextContent("ada:class ada {}");
+      expect(loadSource).toHaveBeenCalledTimes(1);
+      expect(screen.getByText(/Selected source: src\/Main.java: 1/)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Mark Complete" })).toBeEnabled();
+      fireEvent.click(
+        screen.getByRole("button", { name: "Show comment location: Imported title" })
+      );
+      expect(screen.getByTestId("mock-navigation")).toHaveTextContent('"startLine":1');
+      expect(screen.getByRole("button", { name: "Edit comment: Imported **body**" })).toBeEnabled();
+    }
   }
 );
 
@@ -4980,4 +5541,37 @@ describe("initial student selection", () => {
     expect(loadSource).not.toHaveBeenCalled();
     expect(loadSnapshot).not.toHaveBeenCalled();
   });
+});
+
+it("labels foreground selection separately from background summary snapshots", async () => {
+  const loadSnapshot = vi.fn(({ studentId }: { studentId: string }) =>
+    Promise.resolve(snapshot(studentId, "complete"))
+  );
+  setApis(
+    vi.fn().mockResolvedValue(
+      workspace([
+        { studentId: "ada", section: "001", gradingStatus: "complete" },
+        { studentId: "grace", section: "002", gradingStatus: "complete" }
+      ])
+    ),
+    vi.fn(({ studentId }: { studentId: string }) => Promise.resolve(source(studentId))),
+    undefined,
+    undefined,
+    loadSnapshot
+  );
+  render(<GradingWorkspacePage request={REQUEST} />);
+  await waitFor(() =>
+    expect(loadSnapshot).toHaveBeenCalledWith(
+      expect.objectContaining({ studentId: "ada", snapshotPurpose: "selected-student" })
+    )
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "Graded 2" }));
+  await waitFor(() =>
+    expect(loadSnapshot).toHaveBeenCalledWith(
+      expect.objectContaining({ studentId: "grace", snapshotPurpose: "background-summary" })
+    )
+  );
+  expect(loadSnapshot.mock.calls.map(([request]) => request)).not.toContainEqual(
+    expect.objectContaining({ studentId: "grace", snapshotPurpose: "selected-student" })
+  );
 });

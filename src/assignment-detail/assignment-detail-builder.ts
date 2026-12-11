@@ -1,5 +1,5 @@
 import { courseRuntimeRoot } from "../core/course-runtime-paths.js";
-import { readAssignmentApplyState } from "./assignment-apply-state.js";
+import { readAssignmentApplySummary } from "./assignment-apply-state.js";
 import { getEffectiveAssignmentGrading } from "../config/effective-grading.js";
 import { loadGraiderConfig } from "../config/config-loader.js";
 import type { LoadedGraiderConfig } from "../config/config-models.js";
@@ -12,7 +12,7 @@ import type { GitHubClient } from "../github/github-client.js";
 import {
   ASSIGNMENT_DETAIL_SCHEMA_VERSION,
   type AssignmentDetailActions,
-  type AssignmentDetailApplyState,
+  type AssignmentDetailApplyStateSummary,
   type AssignmentDetailCheckStatus,
   type AssignmentDetailGrading,
   type AssignmentDetailResult,
@@ -94,14 +94,14 @@ const createRosterSummary = (
   };
 };
 
-const getApplyState = (config: LoadedGraiderConfig): AssignmentDetailApplyState => {
+const getApplyState = (config: LoadedGraiderConfig): AssignmentDetailApplyStateSummary => {
   const manifestPath = createManifestPath(
     config.summary.repoRoot,
     config.summary.termCode,
     config.summary.assignmentSlug
   );
 
-  return readAssignmentApplyState(
+  return readAssignmentApplySummary(
     courseRuntimeRoot(config.summary.repoRoot),
     manifestPath.absolutePath
   );
@@ -277,9 +277,7 @@ export const buildAssignmentDetail = ({
       template: githubReadiness.template,
       grading: githubReadiness.grading,
       studentReports,
-      applyState: {
-        status: getApplyState(config)
-      },
+      applyState: getApplyState(config),
       actions: createActions(config, githubReadiness.grading, studentReports)
     };
   });

@@ -8,6 +8,10 @@ import { createReviewRepositoryReader } from "../../../src/review-import/review-
 import { planReviewImport } from "../../../src/review-import/review-planner.js";
 import { renderJavaJunitCheckstyleWorkflow } from "../../../src/workflows/java-junit-checkstyle-workflow.js";
 import {
+  DEFAULT_GRAIDER_GENERATED_GRADING_REPORT_PATH,
+  PUBLISHED_STUDENT_REPORT_COMMIT_MESSAGE
+} from "../../../src/reporting/student-report-publisher.js";
+import {
   describeGitIntegration,
   removeGitFixture
 } from "../../support/git/integration-fixtures.js";
@@ -82,11 +86,11 @@ describeGitIntegration("Review Import with actual bundled Git objects", () => {
         { id: "general", title: "Documentation", deduction: 1 }
       ]
     };
-    const plan = async () =>
+    const plan = async (repositoryReader = reader) =>
       planReviewImport([{ filename: "review.json", content: JSON.stringify(review) }], {
         assignment,
         rubric: [{ id: "code", name: "Code", points: 10 }],
-        repository: () => Promise.resolve(reader),
+        repository: () => Promise.resolve(repositoryReader),
         submissions: [
           {
             student: { studentId: "ada", githubUsername: "ada-gh" },
@@ -108,8 +112,36 @@ describeGitIntegration("Review Import with actual bundled Git objects", () => {
         (finding) => finding.eligibleToApply && !finding.requiresApproval
       )
     ).toBe(true);
+    // Publishing a report after review must not turn unchanged source into recovery.
+    const workflowSha = await git("rev-parse", "HEAD");
+    fs.mkdirSync(path.join(root, "grading"), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, DEFAULT_GRAIDER_GENERATED_GRADING_REPORT_PATH),
+      "<html>Report</html>"
+    );
+    await git("add", DEFAULT_GRAIDER_GENERATED_GRADING_REPORT_PATH);
+    await git("commit", "-m", PUBLISHED_STUDENT_REPORT_COMMIT_MESSAGE);
+    expect((await plan()).reviews[0]).toMatchObject({
+      shaState: "administrative",
+      status: "ready"
+    });
+    review.repository.reviewedCommitSha = workflowSha;
+    for (const reportReader of [reader, createReviewRepositoryReader(workspace)]) {
+      const reportOnly = await plan(reportReader);
+      expect(reportOnly.reviews[0]).toMatchObject({ shaState: "administrative", status: "ready" });
+      expect(
+        reportOnly.reviews[0]?.findings.every(
+          (finding) => finding.eligibleToApply && !finding.requiresApproval
+        )
+      ).toBe(true);
+    }
+    // Reusing the publisher subject cannot conceal a report plus student-source edit.
+    fs.writeFileSync(
+      path.join(root, DEFAULT_GRAIDER_GENERATED_GRADING_REPORT_PATH),
+      "<html>Updated report</html>"
+    );
     fs.writeFileSync(path.join(root, "Main.java"), `// Student header\n${source}`);
-    await git("commit", "-am", "Student resubmission");
+    await git("commit", "-am", PUBLISHED_STUDENT_REPORT_COMMIT_MESSAGE);
     const resubmission = await plan();
     expect(resubmission.reviews[0]).toMatchObject({ shaState: "changed", status: "warning" });
     expect(resubmission.reviews[0]?.findings[0]).toMatchObject({

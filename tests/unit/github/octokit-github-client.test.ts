@@ -1227,7 +1227,7 @@ describe("OctokitGitHubClient", () => {
     expect(Object.hasOwn(observedWriteInput, "sha")).toBe(false);
   });
 
-  it("writeRepositoryFile retries transient contents write after refetching contents", async () => {
+  it("writeRepositoryFile retries transient contents write with the original contents precondition", async () => {
     const octokit = createMockOctokit();
     let contentsLookups = 0;
     let writeAttempts = 0;
@@ -1256,9 +1256,67 @@ describe("OctokitGitHubClient", () => {
     });
 
     expect(result).toEqual({ path: CONTENT_PATH, commitSha: CREATED_SHA });
-    expect(contentsLookups).toBe(2);
+    expect(contentsLookups).toBe(1);
     expect(writeAttempts).toBe(2);
   });
+
+  it.each([false, true])(
+    "does not replay an unacknowledged write against a newer file SHA (subsequent edit: %s)",
+    async (subsequentEdit) => {
+      vi.useFakeTimers();
+      try {
+        const octokit = createMockOctokit();
+        let remoteSha = EXISTING_SHA;
+        let remoteContent = "Previous report";
+        const acceptedWrites: string[] = [];
+        const read = vi.fn(() => resolvedResponse({ type: "file", sha: remoteSha }));
+        const write = vi.fn((input: Record<string, unknown> = {}) => {
+          if (input.sha !== remoteSha)
+            return rejectedResponse(
+              createRequestError({ status: OctokitTestNumber.ConflictStatus })
+            );
+          remoteContent = Buffer.from(String(input.content), "base64").toString("utf8");
+          acceptedWrites.push(remoteContent);
+          remoteSha = CREATED_SHA;
+          if (acceptedWrites.length === 1) {
+            if (subsequentEdit) {
+              remoteSha = "subsequent-edit-sha";
+              remoteContent = "Newer approved report";
+            }
+            // The server committed the PUT, but its response never reached the caller.
+            return rejectedResponse(
+              createRequestError({ status: OctokitTestNumber.GatewayTimeoutStatus })
+            );
+          }
+          return resolvedResponse({
+            commit: { sha: CREATED_SHA },
+            content: { path: CONTENT_PATH }
+          });
+        });
+        octokit.rest.repos.getContent = read;
+        octokit.rest.repos.createOrUpdateFileContents = write;
+        const client = new OctokitGitHubClient({ token: TOKEN, octokit });
+        const outcome = client
+          .writeRepositoryFile({
+            owner: OWNER,
+            repo: REPO,
+            branch: BRANCH,
+            path: CONTENT_PATH,
+            content: FILE_CONTENT,
+            message: "Publish report"
+          })
+          .catch((error: unknown) => error);
+        await vi.runAllTimersAsync();
+        expect(acceptedWrites).toEqual([FILE_CONTENT]);
+        expect(remoteContent).toBe(subsequentEdit ? "Newer approved report" : FILE_CONTENT);
+        expect(await outcome).toMatchObject({ statusCode: OctokitTestNumber.ConflictStatus });
+        expect(read).toHaveBeenCalledOnce();
+        for (const [input] of write.mock.calls) expect(input).toMatchObject({ sha: EXISTING_SHA });
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+  );
 
   it.each(CONTENTS_LOOKUP_TRANSIENT_STATUSES)(
     "writeRepositoryFile maps contents lookup HTTP %s to github_api_error",
@@ -1287,6 +1345,43 @@ describe("OctokitGitHubClient", () => {
       expect(writeAttempted).toBe(false);
     }
   );
+
+  it("identifies a workflow Contents PUT 404 after nullable GETs without exposing request data", async () => {
+    vi.useFakeTimers();
+    try {
+      const octokit = createMockOctokit();
+      const missing = () =>
+        rejectedResponse(createRequestError({ status: OctokitTestNumber.NotFoundStatus }));
+      const read = vi.fn(missing);
+      const write = vi.fn(missing);
+      octokit.rest.repos.getContent = read;
+      octokit.rest.repos.createOrUpdateFileContents = write;
+      const client = new OctokitGitHubClient({ token: TOKEN, octokit });
+      expect(await client.getRepositoryFileContent(OWNER, REPO, TEMPLATE_WORKFLOW_PATH)).toBeNull();
+      const outcome = client
+        .writeRepositoryFile({
+          owner: OWNER,
+          repo: REPO,
+          path: TEMPLATE_WORKFLOW_PATH,
+          content: WORKFLOW_CONTENT,
+          message: "Configure workflow"
+        })
+        .catch((error: unknown) => error);
+      await vi.runAllTimersAsync();
+      const error: unknown = await outcome;
+      expect(error).toMatchObject({
+        statusCode: OctokitTestNumber.NotFoundStatus,
+        endpoint: "/repos/{owner}/{repo}/contents/{path}",
+        requestMethod: "PUT"
+      });
+      expect(write).toHaveBeenCalled();
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(JSON.stringify(error)).not.toContain(TOKEN);
+      expect(JSON.stringify(error)).not.toContain(WORKFLOW_CONTENT);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("dispatchWorkflow sends ref and omits inputs when none are provided", async () => {
     const octokit = createMockOctokit();

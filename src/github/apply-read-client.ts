@@ -40,7 +40,7 @@ export const createApplyReadClient = (client: GitHubClient): GitHubClient => {
           templates.set(cacheKey, pending);
           return pending;
         };
-      const method = target[key as keyof GitHubClient];
+      const method = Reflect.get(target, key) as GitHubClient[keyof GitHubClient];
       if (typeof method !== "function") return method;
       const phase = methodPhases[key as keyof GitHubClient];
       return phase === undefined

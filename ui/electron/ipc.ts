@@ -811,7 +811,9 @@ export interface SaveGradingStudentViewStateRequest extends GradingStudentViewSt
   readonly viewState: GradingEditorViewState;
 }
 export type { GradingStudentViewStateResult } from "./gradingStudentViewStateService.js";
-export type GradingStudentSnapshotRequest = GradingStudentSourceRequest;
+export interface GradingStudentSnapshotRequest extends GradingStudentSourceRequest {
+  readonly snapshotPurpose?: import("./gradingSnapshotTrace.js").GradingSnapshotPurpose;
+}
 export type { GradingStudentSnapshotResult } from "./gradingStudentSnapshotService.js";
 export type GradingStudentEvidenceRequest = GradingStudentSourceRequest;
 export type { GradingStudentEvidenceResult } from "./gradingStudentEvidenceService.js";

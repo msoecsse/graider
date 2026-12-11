@@ -46,7 +46,8 @@ afterEach(async () => {
 });
 const source = "class Main {\n    input.trim();\n}\n";
 const remoteUrl = "https://github.com/example-org/27s1-se2030-lab04-seanjones.git";
-const fixture = async (mode = "success") => {
+const reportCommitMessage = "Publish Graider grading report [skip ci]";
+const fixture = async (mode = "success", status: "complete" | "published" = "published") => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "graider-review-sync-"));
   roots.push(root);
   const remote = path.join(root, "remote.git"),
@@ -87,7 +88,11 @@ const fixture = async (mode = "success") => {
   await git(root, "clone", remote, studentRoot);
   await git(studentRoot, "checkout", "-b", "main");
   fs.writeFileSync(path.join(studentRoot, "Main.java"), source);
-  await git(studentRoot, "add", "Main.java");
+  const reportPath = "grading/report.html";
+  const originalReport = Buffer.from("<html>Previously published faculty feedback</html>\n");
+  fs.mkdirSync(path.join(studentRoot, "grading"));
+  fs.writeFileSync(path.join(studentRoot, reportPath), originalReport);
+  await git(studentRoot, "add", "Main.java", reportPath);
   await git(studentRoot, "commit", "-m", "Initial student submission");
   await git(studentRoot, "push", "-u", "origin", "main");
   await git(remote, "symbolic-ref", "HEAD", "refs/heads/main");
@@ -110,7 +115,7 @@ const fixture = async (mode = "success") => {
     schemaVersion: 1,
     studentId: "jones",
     submissionCommitSha: originalSha,
-    status: "published",
+    status,
     finalScoreOverride: 0,
     appliedComments: [
       {
@@ -139,15 +144,43 @@ const fixture = async (mode = "success") => {
   };
   fs.mkdirSync(path.dirname(statePath), { recursive: true });
   fs.writeFileSync(statePath, JSON.stringify(state));
-  const readState = () => JSON.parse(fs.readFileSync(statePath, "utf8")) as typeof state;
+  const readState = () =>
+    JSON.parse(fs.readFileSync(statePath, "utf8")) as typeof state & {
+      updatedSinceGrading?: boolean;
+      repositoryUpdates?: { previousSha: string; newSha: string; updatedAt: string }[];
+    };
   fs.writeFileSync(path.join(local, "faculty-notes.txt"), "Preserve local bytes");
-  if (mode !== "exact") {
+  if (mode === "report only") {
+    fs.writeFileSync(
+      path.join(studentRoot, reportPath),
+      "<html>Published report revision</html>\n"
+    );
+    await git(studentRoot, "commit", "-am", reportCommitMessage);
+    await git(studentRoot, "push");
+  } else if (mode === "unchanged content") {
+    await git(studentRoot, "commit", "--allow-empty", "-m", "Unchanged submission tree");
+    await git(studentRoot, "push");
+  } else if (mode === "student edit") {
+    fs.writeFileSync(path.join(studentRoot, "Main.java"), `${source}// Student correction\n`);
+    await git(studentRoot, "commit", "-am", "Student source correction");
+    await git(studentRoot, "push");
+  } else if (mode !== "exact") {
     fs.writeFileSync(path.join(studentRoot, "review.txt"), "Externally reviewed submission");
     await git(studentRoot, "add", "review.txt");
     await git(studentRoot, "commit", "-m", "Submission reviewed externally");
     await git(studentRoot, "push");
   }
   let reviewedSha = await git(studentRoot, "rev-parse", "HEAD");
+  if (mode === "report only") {
+    // Two genuine publisher commits exercise bounded administrative-history proof
+    // independently of the saved-grading-to-current content comparison.
+    fs.writeFileSync(
+      path.join(studentRoot, reportPath),
+      "<html>Latest published feedback</html>\n"
+    );
+    await git(studentRoot, "commit", "-am", reportCommitMessage);
+    await git(studentRoot, "push");
+  }
   if (mode === "absent") reviewedSha = "f".repeat(40);
   if (mode === "student changes") {
     fs.writeFileSync(path.join(studentRoot, "Main.java"), `// Added header\n${source}`);
@@ -202,6 +235,12 @@ const fixture = async (mode = "success") => {
     fs.writeFileSync(statePath, JSON.stringify(state));
   }
   const initialHead = await git(local, "rev-parse", "HEAD");
+  const publishedHead = await git(remote, "rev-parse", "refs/heads/main");
+  const readPublishedReport = async () =>
+    Buffer.from(
+      (await execute({ cwd: remote, args: ["show", `refs/heads/main:${reportPath}`] })).stdout
+    );
+  const publishedReport = await readPublishedReport();
   const review = {
     schemaVersion: 1,
     reviewId: "review",
@@ -357,6 +396,11 @@ const fixture = async (mode = "success") => {
     git,
     input,
     statePath,
+    originalReport,
+    publishedReport,
+    readPublishedReport,
+    publishedHead,
+    remote,
     service,
     request,
     counts: () => ({ fetches, observations }),
@@ -367,10 +411,17 @@ const fixture = async (mode = "success") => {
 };
 
 describeGitIntegration("Review Import uses authenticated student repository updates", () => {
-  it.each(["success", "administrative", "student changes"])(
-    "synchronizes stale local history, replans %s, and preserves faculty work",
-    async (mode) => {
-      const f = await fixture(mode);
+  it.each(
+    (["published", "complete"] as const).flatMap((status) =>
+      ["success", "administrative", "student changes", "student edit"].map((mode) => ({
+        status,
+        mode
+      }))
+    )
+  )(
+    "reopens $status for committed student content, replans $mode, and preserves faculty work",
+    async ({ mode, status }) => {
+      const f = await fixture(mode, status);
       const preview = await f.preview();
       expect(f.counts(), JSON.stringify(preview.synchronization)).toEqual({
         fetches: 1,
@@ -391,12 +442,18 @@ describeGitIntegration("Review Import uses authenticated student repository upda
       expect(preview.plan.reviews[0]?.findings[1]?.duplicate).toBe(true);
       const current = f.readState();
       expect(current).toMatchObject({
-        status: "published",
+        status: "in_progress",
+        updatedSinceGrading: true,
         finalScoreOverride: 0,
         submissionCommitSha: currentSha,
         manualAdjustments: f.state.manualAdjustments,
         viewState: f.state.viewState
       });
+      expect(current.repositoryUpdates).toHaveLength(1);
+      expect(current.repositoryUpdates).toMatchObject([
+        { previousSha: f.originalSha, newSha: currentSha }
+      ]);
+      expect(current.repositoryUpdates?.[0]?.updatedAt).toEqual(expect.any(String));
       expect(current.appliedComments[0]).toMatchObject({
         text: "Faculty edited feedback",
         deduction: 2,
@@ -412,15 +469,99 @@ describeGitIntegration("Review Import uses authenticated student repository upda
         expect(await f.apply(preview, true)).toMatchObject({ applied: 1 });
       } else expect(await f.apply(preview)).toMatchObject({ applied: 1, failed: 0 });
       expect(f.counts().fetches).toBe(1);
+      expect(f.readState()).toEqual({
+        ...current,
+        appliedComments: [
+          ...current.appliedComments,
+          expect.objectContaining({
+            title: "New feedback",
+            importProvenance: {
+              source: "review_import",
+              schemaVersion: 1,
+              reviewId: "review",
+              findingId: "new"
+            }
+          })
+        ]
+      });
+      expect(await f.readPublishedReport()).toEqual(f.publishedReport);
+      expect(await f.git(f.remote, "rev-parse", "refs/heads/main")).toBe(f.publishedHead);
     }
   );
-  it("keeps ordinary exact-match imports entirely local", async () => {
-    const f = await fixture("exact");
+  it.each(
+    (["published", "complete"] as const).flatMap((status) =>
+      ["report only", "unchanged content"].map((mode) => ({ status, mode }))
+    )
+  )("preserves $status when synchronization discovers $mode", async ({ mode, status }) => {
+    const f = await fixture(mode, status);
     const preview = await f.preview();
-    expect(preview.plan.reviews[0]?.shaState).toBe("exact");
-    expect(await f.apply(preview)).toMatchObject({ applied: 1 });
-    expect(f.counts()).toEqual({ fetches: 0, observations: 0 });
+    const currentSha = await f.git(f.local, "rev-parse", "HEAD");
+    expect(preview.synchronization?.[0]?.status).toBe("success");
+    expect(preview.plan.reviews[0]).toMatchObject({
+      currentCommitSha: currentSha,
+      shaState: mode === "report only" ? "administrative" : "exact"
+    });
+    expect(currentSha).not.toBe(f.originalSha);
+    if (mode === "report only") expect(f.publishedReport).not.toEqual(f.originalReport);
+    expect(f.readState()).toMatchObject({
+      ...f.state,
+      submissionCommitSha: currentSha,
+      updatedSinceGrading: false
+    });
+    const synchronized = f.readState();
+    expect(synchronized.repositoryUpdates).toHaveLength(1);
+    expect(synchronized.repositoryUpdates).toMatchObject([
+      { previousSha: f.originalSha, newSha: currentSha }
+    ]);
+    expect(synchronized.repositoryUpdates?.[0]?.updatedAt).toEqual(expect.any(String));
+    expect(await f.apply(preview)).toMatchObject({ applied: 1, failed: 0 });
+    expect(f.readState()).toEqual({
+      ...synchronized,
+      appliedComments: [
+        ...synchronized.appliedComments,
+        expect.objectContaining({
+          title: "New feedback",
+          importProvenance: {
+            source: "review_import",
+            schemaVersion: 1,
+            reviewId: "review",
+            findingId: "new"
+          }
+        })
+      ]
+    });
+    expect(await f.readPublishedReport()).toEqual(f.publishedReport);
+    expect(await f.git(f.remote, "rev-parse", "refs/heads/main")).toBe(f.publishedHead);
+    expect(f.counts()).toEqual({ fetches: 1, observations: 1 });
   });
+  it.each(["published", "complete"] as const)(
+    "keeps exact-match imports local and %s",
+    async (status) => {
+      const f = await fixture("exact", status);
+      const preview = await f.preview();
+      expect(preview.plan.reviews[0]?.shaState).toBe("exact");
+      expect(f.readState()).toEqual(f.state);
+      expect(await f.apply(preview)).toMatchObject({ applied: 1 });
+      expect(f.readState()).toEqual({
+        ...f.state,
+        appliedComments: [
+          ...f.state.appliedComments,
+          expect.objectContaining({
+            title: "New feedback",
+            importProvenance: {
+              source: "review_import",
+              schemaVersion: 1,
+              reviewId: "review",
+              findingId: "new"
+            }
+          })
+        ]
+      });
+      expect(await f.readPublishedReport()).toEqual(f.originalReport);
+      expect(await f.git(f.remote, "rev-parse", "refs/heads/main")).toBe(f.publishedHead);
+      expect(f.counts()).toEqual({ fetches: 0, observations: 0 });
+    }
+  );
   it.each([
     "absent",
     "conflict",

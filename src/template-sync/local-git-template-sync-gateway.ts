@@ -26,6 +26,7 @@ import {
 } from "./template-sync-failure.js";
 
 const TEMPLATE_UPDATE_MESSAGE = "Apply template update";
+import { receiptError, type TemplateSyncReceipt } from "./template-sync-receipt.js";
 
 const withFailureStage = async <T>(
   stage: TemplateSyncFailureStage,
@@ -72,6 +73,37 @@ const isClean = (state: Awaited<ReturnType<GitWorkspacePreparer["inspect"]>>): b
 /** Template-domain policy implemented over two already-prepared semantic Git workspaces. */
 export class LocalGitTemplateSyncGateway implements TemplateSyncGitGateway {
   constructor(private readonly options: LocalGitTemplateSyncGatewayOptions) {}
+
+  async verifyReceipt(receipt: TemplateSyncReceipt): Promise<void> {
+    await this.ensureCleanStudentWorktree();
+    const workspace = this.options.studentWorkspace;
+    try {
+      const authoritativeHead = await workspace.resolveRemoteBranch(
+        requireOrigin(),
+        requireBranch(receipt.branch)
+      );
+      const intended = await this.resolveCommit(workspace, receipt.intendedCommit);
+      const history = await workspace.listFirstParentCommitTrees(intended);
+      await this.resolveCommit(this.options.templateWorkspace, receipt.templateBase);
+      await this.resolveCommit(this.options.templateWorkspace, receipt.binding.target);
+      if (
+        receipt.parent !== receipt.expectedHead ||
+        history[0]?.commit !== intended ||
+        history[1]?.commit !== receipt.parent ||
+        !(await workspace.isAncestor(receipt.studentBaseline, receipt.expectedHead)) ||
+        !(await workspace.isAncestor(intended, authoritativeHead))
+      )
+        throw receiptError(
+          "the exact intended commit and its recorded parent/baseline are not proven on the authoritative remote ref."
+        );
+    } catch (error) {
+      throw createTemplateSyncOperationError(
+        "invalid_repository",
+        "Template sync recovery cannot prove the recorded commit on the authoritative remote branch. Preserve the receipt and manually reconcile the branch/history; no new update was pushed.",
+        error
+      );
+    }
+  }
 
   async getTree(_repository: TemplateRepositoryRef, commitSha: string): Promise<TemplateTree> {
     const commit = await this.resolveCommit(this.options.templateWorkspace, commitSha);
@@ -170,6 +202,19 @@ export class LocalGitTemplateSyncGateway implements TemplateSyncGitGateway {
   ): Promise<ApplyTemplateDeltaResult> {
     await this.ensureCleanStudentWorktree();
     const originalHead = await this.options.studentWorkspace.resolveHead();
+    if (originalHead !== input.studentCurrentCommitSha)
+      throw receiptError("student HEAD changed before preparation.");
+    if (input.receipt !== undefined) {
+      const state = await this.options.studentWorkspace.inspect();
+      if (
+        state.head.kind !== "attached" ||
+        state.head.branch !== input.studentRepository.defaultBranch ||
+        !(await this.options.studentWorkspace.isAncestor(input.studentBaseCommitSha, originalHead))
+      )
+        throw receiptError(
+          "the original student baseline and attached default branch cannot be proven before push."
+        );
+    }
     try {
       const [base, target] = await Promise.all([
         this.resolveCommit(this.options.templateWorkspace, input.templateBaseCommitSha),
@@ -212,6 +257,17 @@ export class LocalGitTemplateSyncGateway implements TemplateSyncGitGateway {
     }
 
     try {
+      input.receipt?.prepare({
+        kind: "default",
+        branch: input.studentRepository.defaultBranch,
+        defaultBranch: input.studentRepository.defaultBranch,
+        templateBase: input.templateBaseCommitSha,
+        studentBaseline: input.studentBaseCommitSha,
+        expectedHead: originalHead,
+        parent: originalHead,
+        intendedCommit: commitSha
+      });
+      input.receipt?.assertWritable();
       await this.options.studentWorkspace.pushBranch({
         remote: requireOrigin(),
         branch: requireBranch(input.studentRepository.defaultBranch),
@@ -277,6 +333,17 @@ export class LocalGitTemplateSyncGateway implements TemplateSyncGitGateway {
             allowEmpty: true
           })
       );
+      input.receipt?.prepare({
+        kind: "conflict",
+        branch: input.branchName,
+        defaultBranch: input.studentRepository.defaultBranch,
+        templateBase: input.templateBaseCommitSha,
+        studentBaseline: input.studentBaseCommitSha,
+        expectedHead: input.studentCurrentCommitSha,
+        parent: input.studentBaseCommitSha,
+        intendedCommit: restoreHead
+      });
+      input.receipt?.assertWritable();
       await withFailureStage(
         "push_failed",
         "Push to student repository was rejected.",

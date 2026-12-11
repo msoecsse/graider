@@ -10,6 +10,10 @@ import {
   classifyManagedWorkflow
 } from "../workflows/managed-workflow-policy.js";
 import { MANAGED_GRADING_WORKFLOW_COMMIT_MESSAGE } from "../workflows/managed-workflow-deployment.js";
+import {
+  DEFAULT_GRAIDER_GENERATED_GRADING_REPORT_PATH,
+  PUBLISHED_STUDENT_REPORT_COMMIT_MESSAGE
+} from "../reporting/student-report-publisher.js";
 import type { ReviewRepositoryReader } from "./review-plan-models.js";
 
 // Matches the workspace history API's bound. Older/unavailable history requires
@@ -66,8 +70,7 @@ export const createReviewRepositoryReader = (
     }
   },
   async isReviewableSubmissionUnchanged(reviewedSha, currentSha) {
-    if (canonicalWorkflow === undefined || !isObjectId(reviewedSha) || !isObjectId(currentSha))
-      return false;
+    if (!isObjectId(reviewedSha) || !isObjectId(currentSha)) return false;
     try {
       const commits = await workspace.listCommits({
         anchor: currentSha,
@@ -75,35 +78,58 @@ export const createReviewRepositoryReader = (
       });
       const reviewedIndex = commits.findIndex((commit) => commit.id === reviewedSha);
       if (commits[0]?.id !== currentSha || reviewedIndex <= 0) return false;
-      const before = await workspace.listTree(reviewedSha);
-      const reviewableTree = (entries: typeof before): string =>
+      let before = await workspace.listTree(reviewedSha);
+      const reviewableTree = (entries: typeof before, administrativePath: string): string =>
         JSON.stringify(
           entries
-            .filter((entry) => entry.path !== GRAIDER_MANAGED_WORKFLOW_PATH)
+            .filter((entry) => entry.path !== administrativePath)
             .map((entry) => [entry.path, entry.objectId, entry.mode, entry.objectType])
             .sort((left, right) => String(left[0]).localeCompare(String(right[0])))
         );
-      const baseline = reviewableTree(before);
-      const originalWorkflow = before.find((entry) => entry.path === GRAIDER_MANAGED_WORKFLOW_PATH);
-      if (originalWorkflow !== undefined) {
-        if (originalWorkflow.objectType !== "blob" || originalWorkflow.mode !== "100644")
+      let beforeSha = reviewedSha;
+      for (const commit of commits.slice(0, reviewedIndex).reverse()) {
+        const reportCommit = commit.subject === PUBLISHED_STUDENT_REPORT_COMMIT_MESSAGE;
+        if (!reportCommit && commit.subject !== MANAGED_GRADING_WORKFLOW_COMMIT_MESSAGE)
           return false;
-        const content = await workspace.readRevisionFile(
-          reviewedSha,
-          GRAIDER_MANAGED_WORKFLOW_PATH
-        );
-        const classification = classifyManagedWorkflow(content, canonicalWorkflow).classification;
-        if (classification !== "identical" && classification !== "managed_outdated") return false;
-      }
-      for (const commit of commits.slice(0, reviewedIndex)) {
-        if (commit.subject !== MANAGED_GRADING_WORKFLOW_COMMIT_MESSAGE) return false;
+        const administrativePath = reportCommit
+          ? DEFAULT_GRAIDER_GENERATED_GRADING_REPORT_PATH
+          : GRAIDER_MANAGED_WORKFLOW_PATH;
         const entries = await workspace.listTree(commit.id);
-        if (reviewableTree(entries) !== baseline) return false;
-        const workflow = entries.find((entry) => entry.path === GRAIDER_MANAGED_WORKFLOW_PATH);
-        if (workflow?.objectType !== "blob" || workflow.mode !== "100644") return false;
-        const content = await workspace.readRevisionFile(commit.id, GRAIDER_MANAGED_WORKFLOW_PATH);
-        // Exact generated content from trusted assignment config, never a marker alone.
-        if (content !== canonicalWorkflow) return false;
+        // Compare every intervening tree, including modes/types and all other paths.
+        // A publisher subject alone cannot hide student changes, even if later reverted.
+        if (
+          reviewableTree(entries, administrativePath) !== reviewableTree(before, administrativePath)
+        )
+          return false;
+        const previous = before.find((entry) => entry.path === administrativePath);
+        const administrative = entries.find((entry) => entry.path === administrativePath);
+        if (administrative?.objectType !== "blob" || administrative.mode !== "100644") return false;
+        if (
+          previous !== undefined &&
+          (previous.objectType !== "blob" || previous.mode !== "100644")
+        )
+          return false;
+        if (reportCommit) {
+          // Only the publisher's known generated HTML destination is supported.
+          // Require an actual regular report blob addition/update, never a deletion.
+          if (previous?.objectId === administrative.objectId) return false;
+        } else {
+          if (canonicalWorkflow === undefined) return false;
+          if (previous !== undefined) {
+            const content = await workspace.readRevisionFile(beforeSha, administrativePath);
+            const classification = classifyManagedWorkflow(
+              content,
+              canonicalWorkflow
+            ).classification;
+            if (classification !== "identical" && classification !== "managed_outdated")
+              return false;
+          }
+          const content = await workspace.readRevisionFile(commit.id, administrativePath);
+          // Exact generated content from trusted assignment config, never a marker alone.
+          if (content !== canonicalWorkflow) return false;
+        }
+        before = entries;
+        beforeSha = commit.id;
       }
       return true;
     } catch {

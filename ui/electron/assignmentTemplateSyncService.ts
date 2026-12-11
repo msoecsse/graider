@@ -81,6 +81,8 @@ export interface AssignmentTemplateSyncService {
 export interface AssignmentTemplateSyncCredentials {
   readonly githubClient: GitHubClient;
   readonly transportToken: string;
+  /** Main-process application state; never accepted from an IPC request. */
+  readonly receiptStorageRoot?: string;
 }
 
 export interface AssignmentTemplateSyncBackend extends Omit<
@@ -108,7 +110,8 @@ export const createAssignmentTemplateSyncService = (
   backend: () => AssignmentTemplateSyncBackend = loadBackend,
   resolveToken: ResolveGithubToken = async () =>
     await resolveGithubToken({ runner: createNodeProcessRunner() }),
-  provideClient: GithubClientProvider = provideGithubClient
+  provideClient: GithubClientProvider = provideGithubClient,
+  receiptStorageRoot?: () => string
 ): AssignmentTemplateSyncService => ({
   prepare: async (request) => backend().prepare(request),
   execute: async (request, onProgress) => {
@@ -129,7 +132,8 @@ export const createAssignmentTemplateSyncService = (
     try {
       const credentials = {
         githubClient: provideClient(tokenResolution.token),
-        transportToken: tokenResolution.token
+        transportToken: tokenResolution.token,
+        ...(receiptStorageRoot === undefined ? {} : { receiptStorageRoot: receiptStorageRoot() })
       };
       return onProgress === undefined
         ? await backend().execute(request, credentials)

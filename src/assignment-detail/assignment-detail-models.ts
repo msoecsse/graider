@@ -87,6 +87,8 @@ export interface AssignmentDetailStudentReports {
 
 export interface AssignmentDetailApplyStateSummary {
   readonly status: AssignmentDetailApplyState;
+  /** Last durably recorded failures, never a fresh remote readiness check. */
+  readonly savedDiagnostics?: readonly Diagnostic[];
 }
 
 export interface AssignmentDetailAction {

@@ -1,5 +1,6 @@
 import { ReviewImportWorkflow } from "../review-import/ReviewImportWorkflow";
 import { GradingSubmissionTiming } from "./GradingSubmissionTiming";
+import { gradingWorkspaceRequestKey, prepareGradingWorkspace } from "./gradingWorkspacePreparation";
 import { getStudentSort, rememberStudentSort, sortGradingStudents } from "./studentSort";
 import { mapCanonicalSourceRangeToCombinedLineRange } from "./submissionSourceView";
 import { RECENT_COMMENT_LIMIT } from "../../electron/recentCommentLimit";
@@ -529,7 +530,14 @@ export const GradingWorkspacePage = ({
 }: {
   request: GradingWorkspacePrepareRequest;
 }): ReactElement => {
-  const [result, setResult] = useState<PreparationResult | null>(null);
+  const [preparedResult, setResult] = useState<PreparationResult | null>(null);
+  const [preparedRequestKey, setPreparedRequestKey] = useState<string>();
+  const [preparationAttempt, setPreparationAttempt] = useState(0);
+  const requestKey = gradingWorkspaceRequestKey(request);
+  const currentRequestKeyRef = useRef(requestKey);
+  currentRequestKeyRef.current = requestKey;
+  // Hide the previous assignment before effects run with the new request.
+  const result = preparedRequestKey === requestKey ? preparedResult : null;
   const [repositoryUpdateStudentId, setRepositoryUpdateStudentId] = useState<string>();
   const [repositoryUpdateNotice, setRepositoryUpdateNotice] = useState<{
     studentId: string;
@@ -632,6 +640,7 @@ export const GradingWorkspacePage = ({
   const commentEditorBaselineSourceTarget = useRef<CanonicalSourceRange | undefined>(undefined);
   const manualAdjustmentEditorBaseline = useRef<ManualAdjustmentEditorState | undefined>(undefined);
   const sourceRequestGeneration = useRef(0);
+  const sourceRevisionMismatchRef = useRef(false);
   const snapshotRequestGeneration = useRef(0);
   const evidenceRequestGeneration = useRef(0);
   const commitHistoryRequestGeneration = useRef(0);
@@ -835,29 +844,40 @@ export const GradingWorkspacePage = ({
 
   useEffect(() => {
     let active = true;
-    void window.graiderUI.prepareGradingWorkspace(request).then((value) => {
-      if (!active) return;
-      const prepared = value as PreparationResult;
-      const students = isReady(prepared)
-        ? sortGradingStudents(
-            prepared.students.map((student, index) => ({
-              student,
-              index,
-              status: student.gradingStatus
-            })),
-            getStudentSort()
-          )
-        : [];
-      const initialStudent =
-        students.find((entry) => UNGRADED_STATUSES.includes(entry.status)) ?? students[0];
-      setSelectedStudentId(initialStudent?.student.studentId);
-      setStudentStatusOverrides({});
-      setResult(prepared);
-    });
+    publishReviewDetailGeneration.current += 1;
+    publishReviewDetailRequestGenerations.current.clear();
+    setPublishReviewDetails({});
+    setPreparedRequestKey(requestKey);
+    setResult(null);
+    setSelectedStudentId(undefined);
+    void prepareGradingWorkspace(request)
+      .then((value) => {
+        if (active) {
+          const prepared = value as PreparationResult;
+          const students = isReady(prepared)
+            ? sortGradingStudents(
+                prepared.students.map((student, index) => ({
+                  student,
+                  index,
+                  status: student.gradingStatus
+                })),
+                getStudentSort()
+              )
+            : [];
+          const initialStudent =
+            students.find((entry) => UNGRADED_STATUSES.includes(entry.status)) ?? students[0];
+          setSelectedStudentId(initialStudent?.student.studentId);
+          setStudentStatusOverrides({});
+          setResult(prepared);
+        }
+      })
+      .catch(() => {
+        if (active) setResult({ status: "preparation_failed" });
+      });
     return () => {
       active = false;
     };
-  }, [request.courseFolderId, request.courseFolderPath, request.termCode, request.assignmentSlug]);
+  }, [requestKey, preparationAttempt]);
 
   useEffect(() => {
     let active = true;
@@ -1271,6 +1291,7 @@ export const GradingWorkspacePage = ({
       return;
     }
     void loadSnapshot({
+      snapshotPurpose: "selected-student",
       courseFolderId: request.courseFolderId,
       courseFolderPath: request.courseFolderPath,
       termCode: request.termCode,
@@ -1280,7 +1301,8 @@ export const GradingWorkspacePage = ({
       .then((value) => {
         if (snapshotRequestGeneration.current !== generation) return;
         if (value.status === "success" && value.studentId === studentId) {
-          gradingMutationBlockedStudents.current.delete(studentId);
+          if (!sourceRevisionMismatchRef.current)
+            gradingMutationBlockedStudents.current.delete(studentId);
           setSnapshot({ status: "success", snapshot: value });
           setStudentStatusOverrides((current) =>
             current[studentId] === value.gradingStatus
@@ -1342,6 +1364,7 @@ export const GradingWorkspacePage = ({
   useEffect(() => {
     const generation = sourceRequestGeneration.current + 1;
     sourceRequestGeneration.current = generation;
+    sourceRevisionMismatchRef.current = false;
     if (!isReady(result) || selectedStudent === undefined) {
       setSource({ status: "idle" });
       return;
@@ -1392,6 +1415,24 @@ export const GradingWorkspacePage = ({
           return;
         }
         if (sourceRequestGeneration.current !== generation) return;
+        if (
+          viewStateResult.status === "success" &&
+          value.documentRevision !== undefined &&
+          value.documentRevision !== viewStateResult.submissionCommitSha
+        ) {
+          sourceRevisionMismatchRef.current = true;
+          autosaveBlockedStudents.current.add(selectedStudent.studentId);
+          gradingMutationBlockedStudents.current.add(selectedStudent.studentId);
+          cancelPendingForStudent(selectedStudent.studentId);
+          setStudentWarning(selectedStudent.studentId, snapshotSubmissionChangedWarning);
+          setSource({
+            status: "success",
+            source: value,
+            initialViewState: null,
+            autosaveEnabled: false
+          });
+          return;
+        }
         if (
           viewStateResult.status === "success" &&
           viewStateResult.studentId === selectedStudent.studentId
@@ -1682,7 +1723,7 @@ export const GradingWorkspacePage = ({
       const updated = await pull({ ...request, studentId });
       keepBlocked =
         updated.status === "submission_changed" || updated.status === "update_state_record_failed";
-      if (!mounted.current) return;
+      if (!mounted.current || currentRequestKeyRef.current !== requestKey) return;
       setRepositoryUpdateNotice({
         studentId,
         message:
@@ -1710,6 +1751,15 @@ export const GradingWorkspacePage = ({
           "Unable to update this repository safely. Grading work was preserved."
       });
       if (updated.status === "success" || updated.status === "unchanged") {
+        publishReviewDetailRequestGenerations.current.set(
+          studentId,
+          (publishReviewDetailRequestGenerations.current.get(studentId) ?? 0) + 1
+        );
+        setPublishReviewDetails((current) => {
+          const next = { ...current };
+          delete next[studentId];
+          return next;
+        });
         gradingMutationBlockedStudents.current.delete(studentId);
         autosaveBlockedStudents.current.delete(studentId);
         if (currentStudentIdRef.current === studentId) {
@@ -1972,15 +2022,19 @@ export const GradingWorkspacePage = ({
     gradingMutationStudents.current.add(studentId);
     setGradingMutationStudentId(studentId);
     setGradingMutationError(undefined);
+    const isCurrentMutation = (): boolean =>
+      mounted.current && currentRequestKeyRef.current === requestKey;
     let commentWasSaved = false;
     try {
       await flushPendingViewState(studentId, true);
+      if (!isCurrentMutation()) return false;
       if (gradingMutationBlockedStudents.current.has(studentId)) {
         if (currentStudentIdRef.current === studentId)
           setGradingMutationError(snapshotSubmissionChangedWarning);
         return false;
       }
       const mutationResult = await mutate();
+      if (!isCurrentMutation()) return false;
       if (mutationResult.status !== "success") {
         if (mutationResult.status === "submission_changed") {
           gradingMutationBlockedStudents.current.add(studentId);
@@ -1992,11 +2046,25 @@ export const GradingWorkspacePage = ({
         return false;
       }
       commentWasSaved = true;
+      // Persisted feedback supersedes cached summaries even if the local reload fails.
+      publishReviewDetailRequestGenerations.current.set(
+        studentId,
+        (publishReviewDetailRequestGenerations.current.get(studentId) ?? 0) + 1
+      );
+      setPublishReviewDetails((current) => ({
+        ...current,
+        [studentId]: { status: "unavailable" }
+      }));
       onMutationPersisted?.();
       if (currentStudentIdRef.current === studentId) {
         closeMutationEditor();
       }
-      const refreshed = await loadSnapshot({ ...request, studentId });
+      const refreshed = await loadSnapshot({
+        ...request,
+        studentId,
+        snapshotPurpose: "selected-student"
+      });
+      if (!isCurrentMutation()) return false;
       if (refreshed.status !== "success" || refreshed.studentId !== studentId) {
         if (refreshed.status === "submission_changed") {
           gradingMutationBlockedStudents.current.add(studentId);
@@ -2035,7 +2103,7 @@ export const GradingWorkspacePage = ({
       }
       return true;
     } catch {
-      if (currentStudentIdRef.current === studentId)
+      if (isCurrentMutation() && currentStudentIdRef.current === studentId)
         setGradingMutationError(
           commentWasSaved
             ? "The grading change was saved, but current grading details could not be reloaded safely."
@@ -2474,7 +2542,11 @@ export const GradingWorkspacePage = ({
     const snapshotGeneration = snapshotRequestGeneration.current + 1;
     snapshotRequestGeneration.current = snapshotGeneration;
     try {
-      const refreshed = await loadSnapshot({ ...request, studentId });
+      const refreshed = await loadSnapshot({
+        ...request,
+        studentId,
+        snapshotPurpose: "selected-student"
+      });
       if (
         !mounted.current ||
         reportPublicationRequestGeneration.current !== publicationGeneration ||
@@ -2751,7 +2823,11 @@ export const GradingWorkspacePage = ({
         publishReviewDetailGeneration.current === reviewGeneration &&
         publishReviewDetailRequestGenerations.current.get(studentId) === requestGeneration;
       try {
-        const value = await loadSnapshot({ ...request, studentId });
+        const value = await loadSnapshot({
+          ...request,
+          studentId,
+          snapshotPurpose: "background-summary"
+        });
         if (!isCurrentFetch()) return;
         setPublishReviewDetails((current) => ({
           ...current,
@@ -2885,7 +2961,11 @@ export const GradingWorkspacePage = ({
             let refreshed = false;
             if (loadSnapshot !== undefined) {
               try {
-                const value = await loadSnapshot({ ...request, studentId });
+                const value = await loadSnapshot({
+                  ...request,
+                  studentId,
+                  snapshotPurpose: "background-summary"
+                });
                 if (
                   isCurrentPublishReview() &&
                   value.status === "success" &&
@@ -3254,11 +3334,27 @@ export const GradingWorkspacePage = ({
       roster_error: "Roster data must be corrected before grading.",
       term_config_error: "Term configuration could not be prepared.",
       assignment_config_error: "Assignment configuration could not be prepared.",
+      preparation_failed:
+        "Grading workspace could not be prepared. Wait for any course action to finish, then retry. If it still fails, check course access and reopen the assignment.",
       grading_state_error: `Grading state for ${result.studentId ?? "a student"} could not be read.`
     };
     return (
       <main className="dashboard-shell">
-        <p>{message[result.status] ?? "Grading workspace could not be prepared."}</p>
+        <p role={result.status === "preparation_failed" ? "alert" : undefined}>
+          {message[result.status] ?? "Grading workspace could not be prepared."}
+        </p>
+        {result.status === "preparation_failed" ? (
+          <button
+            type="button"
+            className="secondary-action"
+            onClick={() => {
+              setResult(null);
+              setPreparationAttempt((attempt) => attempt + 1);
+            }}
+          >
+            Retry preparation
+          </button>
+        ) : null}
       </main>
     );
   }
@@ -3315,11 +3411,32 @@ export const GradingWorkspacePage = ({
                   .map((item) => item.studentId)
               )
             ];
+            if (!mounted.current || currentRequestKeyRef.current !== requestKey) return;
             for (const studentId of ids) {
+              publishReviewDetailRequestGenerations.current.set(
+                studentId,
+                (publishReviewDetailRequestGenerations.current.get(studentId) ?? 0) + 1
+              );
+              setPublishReviewDetails((current) =>
+                current[studentId] === undefined
+                  ? current
+                  : { ...current, [studentId]: { status: "unavailable" } }
+              );
+            }
+            for (const studentId of ids) {
+              const snapshotGeneration = snapshotRequestGeneration.current;
+              const isCurrentRefresh = (): boolean =>
+                mounted.current &&
+                currentRequestKeyRef.current === requestKey &&
+                snapshotRequestGeneration.current === snapshotGeneration;
+              if (!isCurrentRefresh()) return;
               const refreshed = await window.graiderUI.loadGradingStudentSnapshot?.({
+                snapshotPurpose: "import-refresh",
                 ...request,
                 studentId
               });
+              // Stale imports must not publish details or invalidate a newer snapshot request.
+              if (!isCurrentRefresh()) return;
               if (refreshed?.status !== "success") throw new Error("Grading refresh failed.");
               publishReviewDetailRequestGenerations.current.set(
                 studentId,

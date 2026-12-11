@@ -82,6 +82,7 @@ export const DiagnosticCode = {
   MutationBlocked: "mutation_blocked",
   ConfirmationRequired: "confirmation_required",
   ManifestTrackedRepositoryMissing: "manifest_tracked_repository_missing",
+  ManifestTrackedRepositoryIdentityMismatch: "manifest_tracked_repository_identity_mismatch",
   GradingWorkflowMissing: "grading_workflow_missing",
   WorkflowDeploymentConflict: "workflow_deployment_conflict",
   WorkflowDeploymentVersionUnsupported: "workflow_deployment_version_unsupported",

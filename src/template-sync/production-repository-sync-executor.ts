@@ -9,6 +9,7 @@ import {
   type TemplateSyncResult
 } from "./template-sync.js";
 import { getTemplateSyncFailure } from "./template-sync-failure.js";
+import { receiptError, type TemplateSyncReceiptOperation } from "./template-sync-receipt.js";
 
 export const runProductionRepositoryTemplateSync = async (
   repository: ManifestRepositoryRecord,
@@ -16,8 +17,15 @@ export const runProductionRepositoryTemplateSync = async (
   workspace: Omit<
     ProductionTemplateSyncWorkspaceInput,
     "templateCommitSha" | "studentDefaultBranch"
-  >
+  > & { receipt?: TemplateSyncReceiptOperation }
 ): Promise<{ result: TemplateSyncResult; anchors?: InitializedTemplateSyncAnchors }> => {
+  if (workspace.receipt === undefined) {
+    const error = receiptError(
+      "durable local receipt storage is required before production mutation."
+    );
+    return { result: { status: "failure", error, failure: error.templateSyncFailure } };
+  }
+  const receipt = workspace.receipt;
   if (repository.repository.templateRepository === undefined) {
     const error = new Error("Template synchronization requires template repository identity.");
     return { result: { status: "failure", error } };
@@ -31,8 +39,9 @@ export const runProductionRepositoryTemplateSync = async (
       { ...workspace, templateCommitSha: targetTemplateCommitSha },
       async ({ gateway, pullRequests, studentDefaultBranch }) =>
         await syncTemplateUpdate({
+          receipt,
           templateRepository: {
-            owner: repository.repository.owner,
+            owner: templateRepository.split("/")[0] ?? repository.repository.owner,
             name: templateRepository.split("/").pop() ?? "template"
           },
           studentRepository: {

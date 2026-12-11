@@ -638,7 +638,21 @@ describe("graider assignment detail command", () => {
         ]
       });
       const before = fs.readFileSync(manifestPath, "utf8");
-      expect((await runDetail(cwd)).applyState).toEqual({ status });
+      const result = await runDetail(cwd);
+      expect(result.applyState?.status).toBe(status);
+      if (status === "partially_applied") {
+        expect(result.applyState?.savedDiagnostics).toHaveLength(1);
+        expect(result.applyState?.savedDiagnostics?.[0]).toMatchObject({
+          code: "github_api_error",
+          message: `Last recorded failed operation: ${operationType}.`,
+          context: { operationType }
+        });
+        expect(result.diagnostics).not.toContainEqual(
+          expect.objectContaining({
+            message: `Last recorded failed operation: ${operationType}.`
+          })
+        );
+      } else expect(result.applyState).toEqual({ status });
       expect(fs.readFileSync(manifestPath, "utf8")).toBe(before);
     }
   );

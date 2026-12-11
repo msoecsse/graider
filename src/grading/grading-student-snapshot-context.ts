@@ -45,9 +45,10 @@ const stateError = (studentId: string, code: string): GradingStudentSnapshotCont
 });
 
 export const loadGradingStudentSnapshotContext = (
-  request: GradingStudentSnapshotContextRequest
+  request: GradingStudentSnapshotContextRequest,
+  trace?: unknown
 ): GradingStudentSnapshotContextResult => {
-  const loaded = loadGradingState(stateRequest(request));
+  const loaded = loadGradingState(stateRequest(request), "student-snapshot", trace);
   let state: GradingState;
   if (loaded.status === "failure") return stateError(request.studentId, loaded.code);
   if (loaded.status === "success") {

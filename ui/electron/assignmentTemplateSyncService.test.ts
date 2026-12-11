@@ -16,6 +16,28 @@ const request = {
 };
 
 describe("assignment template-sync Electron service", () => {
+  it("takes durable receipt storage only from trusted main-process composition", async () => {
+    const backend: AssignmentTemplateSyncBackend = {
+      prepare: vi.fn(),
+      execute: vi.fn(async () => ({ status: "success" as const, outcomes: [] }))
+    };
+    const storageRoot = "trusted-application-state";
+    const service = createAssignmentTemplateSyncService(
+      () => backend,
+      async () => ({ status: "success", token: "secret-token" }),
+      provideClient,
+      () => storageRoot
+    );
+    await service.execute({
+      ...request,
+      confirmed: true,
+      receiptStorageRoot: "renderer-value"
+    } as never);
+    expect(backend.execute).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ confirmed: true }),
+      { ...credentials, receiptStorageRoot: storageRoot }
+    );
+  });
   it("lazily loads its main-process backend and passes only assignment identity for prepare", async () => {
     const backend: AssignmentTemplateSyncBackend = {
       prepare: vi.fn(async () => ({

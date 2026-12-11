@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   reviewSchema,
   reviewJsonSchema,
@@ -599,9 +599,15 @@ describe("idempotency and merge-only planning", () => {
     const before = structuredClone(state);
     const plan = await single(fixture(), context({ state }));
     expect(state).toEqual(before);
-    expect(first(plan)).toMatchObject({ duplicate: true, eligibleToApply: false, operation: null });
+    expect(first(plan)).toMatchObject({
+      duplicate: true,
+      duplicateSource: "persisted",
+      eligibleToApply: false,
+      operation: null
+    });
     expect(plan.findings[1]).toMatchObject({
       duplicate: false,
+      duplicateSource: null,
       operation: "add_comment",
       eligibleToApply: true
     });
@@ -647,6 +653,83 @@ describe("idempotency and merge-only planning", () => {
         context()
       )
     );
+  });
+  it("identifies the same selected file twice as a batch duplicate with empty grading state", async () => {
+    const initial = createInitialGradingState("jdoe", CURRENT_SHA);
+    if (initial.status !== "success") throw new Error("Invalid test state");
+    const state = initial.value;
+    const before = structuredClone(state);
+    const input = reviewInput(generalReview());
+    const plan = await planReviewImport([input, input], context({ state }));
+    expect(first(required(plan.reviews[0]))).toMatchObject({
+      duplicate: false,
+      duplicateSource: null,
+      eligibleToApply: true,
+      operation: "add_comment"
+    });
+    expect(first(required(plan.reviews[1]))).toMatchObject({
+      status: "duplicate",
+      duplicate: true,
+      duplicateSource: "batch",
+      eligibleToApply: false,
+      operation: null,
+      diagnostics: [
+        {
+          code: "finding_reserved_in_batch",
+          message: "Duplicate of earlier selected review — not yet imported."
+        }
+      ]
+    });
+    expect(state.appliedComments).toEqual([]);
+    expect(state).toEqual(before);
+  });
+  it("keeps persisted provenance distinct from batch reservations when selecting a file twice", async () => {
+    const state = stateWithImport();
+    const before = structuredClone(state);
+    const input = reviewInput(fixture());
+    const plan = await planReviewImport([input, input], context({ state }));
+    for (const review of plan.reviews) {
+      expect(first(review)).toMatchObject({
+        status: "duplicate",
+        duplicate: true,
+        duplicateSource: "persisted",
+        eligibleToApply: false,
+        operation: null,
+        diagnostics: [{ code: "finding_already_imported" }]
+      });
+    }
+    expect(plan.reviews[1]?.findings[1]).toMatchObject({
+      duplicateSource: "batch",
+      eligibleToApply: false,
+      operation: null
+    });
+    expect(state).toEqual(before);
+  });
+  it("gives persisted provenance precedence when a key is also reserved in the batch", async () => {
+    const ctx = context();
+    const submission = required(ctx.submissions[0]);
+    const state = stateWithImport();
+    const before = structuredClone(state);
+    // Synthetic context exposes persisted provenance on the second file so both sources apply.
+    const repository = vi
+      .fn()
+      .mockResolvedValueOnce(reader())
+      .mockImplementationOnce(() => {
+        Object.assign(submission, { gradingState: state });
+        return Promise.resolve(reader());
+      });
+    const input = reviewInput(fixture());
+    const plan = await planReviewImport([input, input], { ...ctx, repository });
+    expect(first(required(plan.reviews[0])).eligibleToApply).toBe(true);
+    expect(first(required(plan.reviews[1]))).toMatchObject({
+      status: "duplicate",
+      duplicate: true,
+      duplicateSource: "persisted",
+      eligibleToApply: false,
+      operation: null,
+      diagnostics: [{ code: "finding_already_imported" }]
+    });
+    expect(state).toEqual(before);
   });
   it("ignores informational generator metadata when reserving duplicate keys", async () => {
     const review = generalReview();

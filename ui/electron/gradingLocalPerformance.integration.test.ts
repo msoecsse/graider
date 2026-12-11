@@ -44,6 +44,13 @@ afterEach(async () => {
 import { createGradingStudentCommitHistoryService } from "./gradingStudentCommitHistoryService";
 
 const REALISTIC_ROSTER_SIZE = 120;
+const barrier = () => {
+  let release!: () => void;
+  const promise = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { promise, release };
+};
 const REALISTIC_ASSIGNMENT_COUNT = 24;
 const NETWORK_DELAY_MS = 80;
 const LOCAL_ACTION_BUDGET_MS = 2000;
@@ -259,6 +266,187 @@ grading:
     viewState: { scrollTop: 12, cursor: { file: "Main.java", line: 1, column: 1 } }
   };
 };
+
+it.each(["managed", "legacy"] as const)(
+  "%s delayed autosave retains acknowledged feedback through failed writes, retries and duplicate invocations",
+  async (mode) => {
+    const f = await fixture(mode);
+    await f.call(IPC_CHANNELS.prepareGradingWorkspace);
+    const submissionCommitSha = await fixtureGit(f.student, ["rev-parse", "HEAD"]);
+    const stateFile = path.join(
+      ...(mode === "managed" ? [path.dirname(f.cache), "runtime"] : [f.legacy]),
+      ".graider",
+      "grading",
+      "27s1",
+      "lab01",
+      "state",
+      "s1.json"
+    );
+    const reviewedComment = {
+      id: "reviewed",
+      text: "Faculty-edited feedback",
+      deduction: 1.5,
+      rubricCategoryId: "design",
+      sourceLocation: { file: "Main.java", startLine: 1, endLine: 1 },
+      sourceAnchor: {
+        status: "relocated",
+        originalCommitSha: "b".repeat(submissionCommitSha.length),
+        originalLocation: { file: "Main.java", startLine: 2, endLine: 2 },
+        originalText: "class Main {}"
+      },
+      importProvenance: {
+        source: "review_import",
+        schemaVersion: 1,
+        reviewId: "approved-review",
+        findingId: "design"
+      }
+    };
+    const initial = {
+      schemaVersion: 1,
+      studentId: "s1",
+      submissionCommitSha,
+      status: "published",
+      finalScoreOverride: 0,
+      appliedComments: [reviewedComment],
+      manualAdjustments: [
+        { id: "prior", rubricCategoryId: "design", amount: -2, note: "Keep note" }
+      ]
+    };
+    fs.mkdirSync(path.dirname(stateFile), { recursive: true });
+    fs.writeFileSync(stateFile, JSON.stringify(initial));
+    const entered = barrier(),
+      release = barrier();
+    const head = { status: "success" as const, submissionCommitSha };
+    const readHead = vi
+      .fn(async () => head)
+      .mockImplementationOnce(async () => {
+        entered.release();
+        await release.promise;
+        return head;
+      });
+    const view = createGradingStudentViewStateService({
+      resolveFacultyScope: f.resolveFacultyScope,
+      resolveRepository: () => ({ status: "success", localPath: f.student }),
+      readHead,
+      loadBackend: () => f.backend("gradingStudentViewState")
+    });
+    // Keep real IPC, authorization, runtime mapping and bundled backend. Pause
+    // only the awaited HEAD preparation, before the synchronous canonical read.
+    f.ipc.handle(IPC_CHANNELS.saveGradingStudentViewState, (_event, request) =>
+      view.save({ ...request, userDataPath: f.root })
+    );
+    const autosave = f.call(IPC_CHANNELS.saveGradingStudentViewState, { viewState: f.viewState });
+    try {
+      await entered.promise;
+      await expect(
+        f.call(IPC_CHANNELS.saveGradingStudentViewState, { viewState: f.viewState })
+      ).rejects.toThrow("already running");
+      for (const invocation of ["first", "duplicate"]) {
+        await expect(
+          f.call(IPC_CHANNELS.markGradingStudentComplete),
+          invocation
+        ).resolves.toMatchObject({ status: "success", gradingStatus: "published" });
+      }
+      expect(JSON.parse(fs.readFileSync(stateFile, "utf8"))).toEqual(initial);
+      const adjustment = {
+        id: "retry",
+        rubricCategoryId: "design",
+        amount: -3,
+        note: "Retry once"
+      };
+      const before = fs.readFileSync(stateFile, "utf8");
+      const rename = fs.renameSync;
+      let interrupted = false;
+      const fault = vi.spyOn(fs, "renameSync").mockImplementation((source, destination) => {
+        if (destination === stateFile && !interrupted) {
+          interrupted = true;
+          throw new Error("Synthetic interruption before canonical replacement");
+        }
+        rename(source, destination);
+      });
+      try {
+        await expect(
+          f.call(IPC_CHANNELS.addGradingStudentManualAdjustment, { adjustment })
+        ).resolves.toMatchObject({
+          status: "grading_state_error",
+          code: "grading_state_write_failed"
+        });
+      } finally {
+        fault.mockRestore();
+      }
+      expect(interrupted).toBe(true);
+      expect(fs.readFileSync(stateFile, "utf8")).toBe(before);
+      await expect(
+        f.call(IPC_CHANNELS.addGradingStudentManualAdjustment, { adjustment })
+      ).resolves.toMatchObject({ status: "success", gradingStatus: "complete" });
+      const acknowledged = fs.readFileSync(stateFile, "utf8");
+      await expect(
+        f.call(IPC_CHANNELS.addGradingStudentManualAdjustment, { adjustment })
+      ).resolves.toMatchObject({
+        status: "grading_state_error",
+        code: "duplicate_manual_adjustment_id"
+      });
+      await expect(
+        f.call(IPC_CHANNELS.addGradingStudentComment, {
+          comment: {
+            id: reviewedComment.id,
+            text: "Must not replace faculty feedback",
+            deduction: -9
+          }
+        })
+      ).resolves.toMatchObject({
+        status: "grading_state_error",
+        code: "duplicate_applied_comment_id"
+      });
+      expect(fs.readFileSync(stateFile, "utf8")).toBe(acknowledged);
+      release.release();
+      await expect(autosave).resolves.toMatchObject({
+        status: "success",
+        gradingStatus: "complete"
+      });
+      expect(readHead).toHaveBeenCalledTimes(2);
+      const { finalScoreOverride: _zero, ...withoutZero } = initial;
+      expect(JSON.parse(fs.readFileSync(stateFile, "utf8"))).toEqual({
+        ...withoutZero,
+        status: "complete",
+        viewState: f.viewState,
+        manualAdjustments: [...initial.manualAdjustments, adjustment]
+      });
+      await expect(f.call(IPC_CHANNELS.loadGradingStudentSnapshot)).resolves.toMatchObject({
+        status: "success",
+        grade: { totalScore: 93.5 },
+        appliedComments: [reviewedComment]
+      });
+      expect(f.requests.every((method) => method.mock.calls.length === 0)).toBe(true);
+    } finally {
+      release.release();
+      await autosave;
+    }
+  },
+  GIT_INTEGRATION_TIMEOUT_MS
+);
+
+it(
+  "local legacy reads and grading leave unfinished template receipts untouched with zero remote requests",
+  async () => {
+    const f = await fixture("legacy");
+    const directory = path.join(f.root, "template-sync-receipts", "unfinished-assignment");
+    fs.mkdirSync(directory, { recursive: true });
+    const file = path.join(directory, "unfinished.receipt.json");
+    const bytes = "invalid unfinished receipt: explicit template sync only\n";
+    fs.writeFileSync(file, bytes);
+    for (const channel of [
+      IPC_CHANNELS.prepareGradingWorkspace,
+      IPC_CHANNELS.loadGradingStudentSource,
+      IPC_CHANNELS.loadGradingStudentSnapshot
+    ])
+      await expect(f.call(channel)).resolves.toMatchObject({ status: "success" });
+    expect(f.requests.every((method) => method.mock.calls.length === 0)).toBe(true);
+    expect(fs.readFileSync(file, "utf8")).toBe(bytes);
+    expect(fs.readdirSync(directory)).toEqual(["unfinished.receipt.json"]);
+  },
+  GIT_INTEGRATION_TIMEOUT_MS
+);
 
 it(
   "measures the real IPC grading sequence using local Git and synthetic student data",

@@ -22,6 +22,9 @@ const hasPartialStatus = (status: string | null): boolean =>
 const hasAvailableStatus = (status: string | null): boolean =>
   status !== null && AVAILABLE_STATUSES.includes(status as (typeof AVAILABLE_STATUSES)[number]);
 
+export const hasSkippedRemoteReadiness = (detail: NormalizedAssignmentDetail): boolean =>
+  detail.diagnostics.some((diagnostic) => diagnostic.code === "remote_readiness_not_checked");
+
 export const hasTokenRequiredReadiness = (detail: NormalizedAssignmentDetail): boolean =>
   detail.diagnostics.some((diagnostic) =>
     ["github_token_required", "github_token_missing"].includes(diagnostic.code ?? "")
@@ -50,6 +53,17 @@ export const collectNeedsAttentionItems = (
   detail: NormalizedAssignmentDetail
 ): readonly AssignmentNeedsAttentionItem[] => {
   const items: AssignmentNeedsAttentionItem[] = [];
+
+  if (hasSkippedRemoteReadiness(detail)) {
+    items.push(
+      createAttentionItem(
+        "remote-readiness-not-checked",
+        "Remote readiness checks were skipped for this local view.",
+        "Preview Apply checks current GitHub readiness before any changes are confirmed.",
+        "GitHub readiness"
+      )
+    );
+  }
 
   if (hasTokenRequiredReadiness(detail)) {
     items.push(
@@ -146,7 +160,9 @@ export const deriveAssignmentReadiness = (
   const hasErrorDiagnostic = detail.diagnostics.some(
     (diagnostic) => diagnostic.severity === ERROR_SEVERITY
   );
-  const hasNonTokenAttention = items.some((item) => item.id !== "github-token-required");
+  const hasNonTokenAttention = items.some(
+    (item) => !["github-token-required", "remote-readiness-not-checked"].includes(item.id)
+  );
 
   if (hasNonTokenAttention || hasErrorDiagnostic) {
     return {

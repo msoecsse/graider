@@ -5,11 +5,7 @@ import {
   normalizeManifestRepositories
 } from "../manifest/repository-targets.js";
 import type { RosterStudent } from "../roster/roster-models.js";
-import {
-  loadGradingState,
-  type GradingStatePathRequest,
-  type LoadGradingStateResult
-} from "../grading/grading-state.js";
+import { loadGradingState } from "../grading/grading-state.js";
 import { resolveGradingSubmissionContext } from "../grading/grading-submission-context.js";
 import { diagnostic } from "./review-input.js";
 import type { ReviewImportContext } from "./review-plan-models.js";
@@ -30,7 +26,7 @@ export type ReviewContextResult =
  * once per student and never writes. Missing state uses a supplied canonical HEAD. */
 export const createReviewImportContext = (
   request: ReviewContextRequest,
-  loadState: (request: GradingStatePathRequest) => LoadGradingStateResult = loadGradingState
+  loadState: typeof loadGradingState = loadGradingState
 ): ReviewContextResult => {
   const { config, manifest } = request;
   const assignment = {
@@ -67,7 +63,7 @@ export const createReviewImportContext = (
           assignmentSlug: assignment.assignmentSlug,
           studentId: student.studentId
         };
-        const loaded = loadState(stateRequest);
+        const loaded = loadState(stateRequest, "review-import");
         const submission = resolveGradingSubmissionContext(
           {
             courseFolderPath: config.summary.repoRoot,

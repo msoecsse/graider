@@ -235,6 +235,7 @@ const rawManifestV2Schema = z
   .strict();
 
 type RawManifest = z.infer<typeof rawManifestSchema>;
+type RawManifestV2 = z.infer<typeof rawManifestV2Schema>;
 type RawRepositoryRecord = z.infer<typeof repositoryRecordSchema>;
 type RawPermissionState = z.infer<typeof permissionStateSchema>;
 type RawRepositoryIdentity = z.infer<typeof repositoryIdentitySchema>;
@@ -309,6 +310,59 @@ const getIssueCode = (issue: z.core.$ZodIssue): string => {
   return DiagnosticCode.InvalidManifest;
 };
 
+const hasUniqueNonblankIdentities = (identities: readonly string[]): boolean =>
+  identities.every((identity) => identity.trim().length > 0) &&
+  new Set(identities).size === identities.length;
+
+const githubIdentityKey = (identity: string): string => identity.toLowerCase();
+
+const hasValidStudentMappings = (manifest: RawManifestV2): boolean => {
+  const targets = new Map(manifest.targets.map((target) => [target.target_id, target]));
+  const mappedTargets = new Set(manifest.student_mappings.map((mapping) => mapping.target_id));
+  if (
+    !hasUniqueNonblankIdentities(manifest.targets.map((target) => target.target_id)) ||
+    !hasUniqueNonblankIdentities(manifest.targets.flatMap((target) => target.student_ids)) ||
+    !hasUniqueNonblankIdentities(
+      manifest.targets.flatMap((target) => target.github_usernames.map(githubIdentityKey))
+    ) ||
+    !hasUniqueNonblankIdentities(manifest.student_mappings.map((mapping) => mapping.student_id))
+  ) {
+    return false;
+  }
+
+  const validTargets = manifest.targets.every(
+    (target) =>
+      target.mode === manifest.repository_mode &&
+      target.repository_name.trim().length > 0 &&
+      // Historical group evidence may be incomplete without routing any student.
+      (!mappedTargets.has(target.target_id) ||
+        target.student_ids.length === target.github_usernames.length) &&
+      (target.mode !== "individual" || target.student_ids.length === MINIMUM_ITEMS)
+  );
+  return (
+    validTargets &&
+    manifest.student_mappings.every((mapping) => {
+      const target = targets.get(mapping.target_id);
+      if (target === undefined) return false;
+      const studentIndex = target.student_ids.indexOf(mapping.student_id);
+      const githubUsername = target.github_usernames[studentIndex];
+      // Membership arrays are paired by the writer. Never guess an account or
+      // replace a contradictory repository with either side of the mapping.
+      return (
+        githubUsername !== undefined &&
+        githubIdentityKey(githubUsername) === githubIdentityKey(mapping.github_username) &&
+        githubIdentityKey(target.repository_name) === githubIdentityKey(mapping.repository_name) &&
+        (target.html_url === undefined ||
+          mapping.html_url === undefined ||
+          target.html_url === mapping.html_url) &&
+        (target.clone_url === undefined ||
+          mapping.clone_url === undefined ||
+          target.clone_url === mapping.clone_url)
+      );
+    })
+  );
+};
+
 const validateRawManifest = (filePath: string, value: unknown): ManifestLoadResult => {
   const schemaVersion = z
     .looseObject({
@@ -326,20 +380,7 @@ const validateRawManifest = (filePath: string, value: unknown): ManifestLoadResu
           { filePath }
         )
       ]);
-    const ids = new Set<string>();
-    const students = new Set<string>();
-    const duplicate = result.data.targets.find((target) => {
-      if (ids.has(target.target_id)) return true;
-      ids.add(target.target_id);
-      return false;
-    });
-    const mappingError = result.data.student_mappings.find((mapping) => {
-      if (!ids.has(mapping.target_id)) return true;
-      if (students.has(mapping.student_id)) return true;
-      students.add(mapping.student_id);
-      return false;
-    });
-    if (duplicate !== undefined || mappingError !== undefined)
+    if (!hasValidStudentMappings(result.data))
       return createFailure([
         createConfigDiagnostic(
           DiagnosticCode.InvalidManifest,
@@ -405,6 +446,23 @@ const validateRawManifest = (filePath: string, value: unknown): ManifestLoadResu
             { filePath }
           )
         : createManifestValidationDiagnostic(getIssueCode(issue), filePath, issue)
+    ]);
+  }
+
+  if (
+    !hasUniqueNonblankIdentities(
+      schemaResult.data.repositories.map((record) => record.student_id)
+    ) ||
+    !hasUniqueNonblankIdentities(
+      schemaResult.data.repositories.map((record) => githubIdentityKey(record.github_username))
+    )
+  ) {
+    return createFailure([
+      createConfigDiagnostic(
+        DiagnosticCode.InvalidManifestRepositoryRecord,
+        "Manifest student repository identities are ambiguous or missing.",
+        { filePath }
+      )
     ]);
   }
 

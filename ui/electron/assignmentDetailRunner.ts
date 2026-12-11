@@ -29,6 +29,16 @@ interface AssignmentDetailCommandOptions extends AssignmentDetailRunnerOptions {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+const skippedReadinessChecks = (value: unknown, statusFields: readonly string[]): unknown =>
+  isRecord(value)
+    ? Object.fromEntries(
+        Object.entries(value).map(([key, status]) => [
+          key,
+          statusFields.includes(key) && status === "token_required" ? "not_checked" : status
+        ])
+      )
+    : value;
+
 export const isAssignmentDetailJsonResponse = (
   value: unknown
 ): value is AssignmentDetailJsonResponse => {
@@ -187,8 +197,17 @@ export const getAssignmentDetail = async (
         ? null
         : {
             ...result.detail,
-            ...(operation.readAssignmentApplyState
-              ? { applyState: { status: await operation.readAssignmentApplyState() } }
+            template: skippedReadinessChecks(result.detail.template, [
+              "status",
+              "repositoryStatus",
+              "branchStatus"
+            ]),
+            grading: skippedReadinessChecks(result.detail.grading, [
+              "workflowStatus",
+              "workflowDispatch"
+            ]),
+            ...(operation.readAssignmentApplySummary
+              ? { applyState: await operation.readAssignmentApplySummary() }
               : {}),
             diagnostics: result.detail.diagnostics.map((diagnostic) =>
               isRecord(diagnostic) &&

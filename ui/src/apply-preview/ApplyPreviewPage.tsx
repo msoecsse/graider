@@ -760,7 +760,8 @@ const PostApplyActionsPanel = ({
 export const ApplyPreviewPage = ({
   selection,
   assignmentDetail,
-  onRefreshAssignmentDetail
+  onRefreshAssignmentDetail,
+  onApplied
 }: ApplyPreviewPageProps): ReactElement => {
   const [loadResult, setLoadResult] = useState<ApplyPreviewLoadResult | null>(null);
   const [applyResult, setApplyResult] = useState<ApplyExecutionLoadResult | null>(null);
@@ -873,7 +874,10 @@ export const ApplyPreviewPage = ({
       setApplyResult(completed);
       setIsConfirmingApply(false);
       setIsApplyConfirmed(false);
-      if (completed.apply !== null) await loadPreview();
+      if (completed.apply !== null) {
+        onApplied?.();
+        await loadPreview();
+      }
     } catch {
       if (selectionGenerationRef.current !== generation) return;
       setApplyResult({

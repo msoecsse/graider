@@ -2,6 +2,7 @@ import path from "node:path";
 
 import { getGraiderCliStartError, type ProcessRunner } from "./commandRunner.js";
 import type { CourseSetupDiagnostic } from "./ipc.js";
+import { managedCourseOperation } from "./managedCourseOperationContext.js";
 
 const GRAIDER_COMMAND = "graider";
 const COMMAND_ARGS = ["assignment", "repository-mappings"] as const;
@@ -16,7 +17,7 @@ export interface RepositoryMapping {
 }
 
 export interface AssignmentRepositoryMappings {
-  readonly manifestStatus: "present" | "not_applied";
+  readonly manifestStatus: "present" | "not_applied" | "unavailable";
   readonly mappings: readonly RepositoryMapping[];
   readonly diagnostics: readonly CourseSetupDiagnostic[];
 }
@@ -85,10 +86,13 @@ export const getAssignmentRepositoryMappings = async ({
   const assignmentPath = path.resolve(root, assignmentFile);
   if (!isContainedPath(root, assignmentPath))
     return {
-      manifestStatus: "not_applied",
+      manifestStatus: "unavailable",
       mappings: [],
       diagnostics: [diagnostic("Assignment path is outside the selected course folder.")]
     };
+  const operation = managedCourseOperation.getStore();
+  if (operation?.mode === "local_read" && operation.readAssignmentRepositoryMappings)
+    return operation.readAssignmentRepositoryMappings();
   const result = await runner({
     command: GRAIDER_COMMAND,
     args: [...COMMAND_ARGS, assignmentFile, JSON_FLAG],
@@ -97,7 +101,7 @@ export const getAssignmentRepositoryMappings = async ({
   if (result.error !== null) {
     const start = getGraiderCliStartError(result.error.code);
     return {
-      manifestStatus: "not_applied",
+      manifestStatus: "unavailable",
       mappings: [],
       diagnostics: [diagnostic(start?.message ?? "Unable to load assignment repository mappings.")]
     };
@@ -106,14 +110,14 @@ export const getAssignmentRepositoryMappings = async ({
     const parsed = parse(JSON.parse(result.stdout) as unknown);
     return (
       parsed ?? {
-        manifestStatus: "not_applied",
+        manifestStatus: "unavailable",
         mappings: [],
         diagnostics: [diagnostic("Graider returned invalid repository mappings JSON.")]
       }
     );
   } catch {
     return {
-      manifestStatus: "not_applied",
+      manifestStatus: "unavailable",
       mappings: [],
       diagnostics: [diagnostic("Graider returned invalid repository mappings JSON.")]
     };

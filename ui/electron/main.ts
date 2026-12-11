@@ -1,6 +1,6 @@
 import { createManagedCourseProcessRunner } from "./managedCourseProcessRunner.js";
 import { measureStartup } from "./gradingPerformance.js";
-import { loadDashboardDisplay, saveDashboardDisplay } from "./dashboardDisplayCache.js";
+import { createDashboardDisplayWriter, loadDashboardDisplay } from "./dashboardDisplayCache.js";
 import { loadCourseSnapshot, saveCourseSnapshot } from "./courseDiscoverySnapshot.js";
 import { createGithubOrganizationNetwork } from "./githubOrganizations.js";
 import { inspectLocalManagedCourse } from "./managedCourseLocalRead.js";
@@ -82,6 +82,7 @@ import {
   saveGradingStudentViewState
 } from "./gradingStudentViewStateService.js";
 import { loadGradingStudentSnapshot } from "./gradingStudentSnapshotService.js";
+import { splitGradingSnapshotDiagnostic } from "./gradingSnapshotTrace.js";
 import { loadGradingStudentEvidence } from "./gradingStudentEvidenceService.js";
 import { repairGradingStudentWorkflow } from "./gradingStudentWorkflowRepairService.js";
 import { repairGradingWorkflowsForAssignment } from "./gradingBulkWorkflowRepairService.js";
@@ -139,7 +140,7 @@ import {
   recordSuccessfulDownloadLocators
 } from "./localRepositoryLocator.js";
 import { registerAssignmentTemplateSyncIpc } from "./assignmentTemplateSyncIpc.js";
-import { assignmentTemplateSyncService } from "./assignmentTemplateSyncService.js";
+import { createAssignmentTemplateSyncService } from "./assignmentTemplateSyncService.js";
 import { saveStudentAccessPagesConfig } from "./studentAccessPagesConfigService.js";
 import { getCoursePublishStatus, publishCourseChanges } from "./coursePublishService.js";
 import { publishSuccessfulCourseMutation } from "./courseMutationPublicationService.js";
@@ -615,6 +616,7 @@ export const registerIpcHandlers = (): void => {
     managedCourseOperation.getStore()?.transaction
       ? { status: "success" as const, diagnostics: [], commitMessage: null }
       : publishCourseChanges(courseFolderPath, { runner: processRunner, env: process.env });
+  const beginDashboardDisplayWrite = createDashboardDisplayWriter();
   const withCourseSourceFor =
     (channel: string) =>
     async (
@@ -631,6 +633,10 @@ export const registerIpcHandlers = (): void => {
             async (context, input) => {
               const readingAccount = oauthSession?.getState().identity?.id;
               const readingGeneration = oauthSession?.mutationGeneration;
+              const saveDisplay =
+                readingAccount === undefined
+                  ? undefined
+                  : beginDashboardDisplayWrite(app.getPath("userData"), readingAccount, folder.id);
               const result = context?.managed
                 ? await managedCourseOperation.run(context, () =>
                     perform({ ...folder, path: context.courseFolderPath }, input?.token)
@@ -647,16 +653,11 @@ export const registerIpcHandlers = (): void => {
                   readingGeneration === oauthSession?.mutationGeneration &&
                   state.courseDiscovery.userId === state.identity.id
                 )
-                  saveDashboardDisplay(
-                    app.getPath("userData"),
-                    state.identity.id,
-                    state.courseDiscovery.courses,
-                    {
-                      ...projected,
-                      courseFolderPath: folder.path,
-                      refreshedAt: new Date().toISOString()
-                    }
-                  );
+                  saveDisplay?.(state.courseDiscovery.courses, {
+                    ...projected,
+                    courseFolderPath: folder.path,
+                    refreshedAt: new Date().toISOString()
+                  });
               }
               return {
                 ...projected,
@@ -1449,11 +1450,13 @@ export const registerIpcHandlers = (): void => {
       userDataPath: app.getPath("userData")
     });
   });
-  courseIpc.handle(IPC_CHANNELS.loadGradingStudentSnapshot, (_event, request: unknown) => {
+  courseIpc.handle(IPC_CHANNELS.loadGradingStudentSnapshot, (_event, value: unknown) => {
+    const { request, snapshotPurpose } = splitGradingSnapshotDiagnostic(value);
     if (!isGradingStudentViewStateRequest(request) || !isRegisteredAssignmentSetupCourse(request))
       throw new Error("A registered course folder is required for grading snapshot loading.");
     return loadGradingStudentSnapshot({
       ...request,
+      snapshotPurpose,
       userDataPath: app.getPath("userData")
     });
   });
@@ -1698,7 +1701,9 @@ export const registerIpcHandlers = (): void => {
 
   registerAssignmentTemplateSyncIpc(
     courseIpc,
-    assignmentTemplateSyncService,
+    createAssignmentTemplateSyncService(undefined, undefined, undefined, () =>
+      app.getPath("userData")
+    ),
     isRegisteredAssignmentSetupCourse
   );
 

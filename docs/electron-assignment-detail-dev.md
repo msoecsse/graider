@@ -141,7 +141,9 @@ manifest locations for term `27s1`, assignment slug `hw11`, are:
 | Managed download, detail, and grading  | `<managed-course>/repo`      | `<managed-course>/runtime/terms/27s1/manifests/hw11/manifest.yml` |
 
 The guard supplies a main-only, read-only lifecycle callback for cached legacy
-Assignment Detail. Before and after reading existing manifest bytes, it performs
+Assignment Detail and cached dashboard display reads. The dashboard projects the
+same verified runtime Apply status into its assignment summaries, sharing repeated
+assignment reads within one dashboard invocation. Before and after reading existing manifest bytes, it performs
 the same local source validation as grading: authorized registration/origin,
 default branch/upstream, exact cached revision, no pending course changes, and
 matching faculty metadata. Unverifiable runtime evidence yields `unknown` while
@@ -149,6 +151,15 @@ safe cached metadata remains readable. Identity or authorization failures still
 block the request. The callback cannot authorize mutations and is never accepted
 from the renderer or serialized as an authorization ticket. No manifest is copied
 from the registered source into the managed cache/runtime.
+
+The callback returns the Apply summary including optional `savedDiagnostics`,
+using the same backend projection as CLI detail. Both status and saved evidence
+are discarded together if source validation becomes unavailable; session/cache
+changes still reject the request. `getAssignmentDetail` carries this additive
+field through the existing preload/IPC response, without a new channel or read
+capability. The renderer uses its existing diagnostic normalization and displays
+saved errors separately as awaiting re-verification. **Review saved Apply failures**
+opens the existing Diagnostics section; it performs no retry or remote check.
 
 Both CLI and legacy runtime inspection now parse the manifest with the existing
 v1/v2 validator. Missing files produce `not_applied`; invalid or unsafe evidence

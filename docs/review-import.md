@@ -45,8 +45,8 @@ location and excerpt in normal anchor history. A final synchronous provenance
 check immediately before comment creation handles duplicates introduced after
 preview. Edited imported comments remain recognizable without overwriting edits.
 
-The shared comment service has an internal lifecycle-preservation option for this
-workflow. Existing comments, notes, view state, completion/publication status,
+The shared comment service has an internal lifecycle-preservation option for
+Apply Reviews. Existing comments, notes, view state, completion/publication status,
 zero-score decisions, and repository metadata are preserved. When needed, preview preparation can synchronize a stale student checkout and
 reconcile its canonical SHA through the established repository-update lifecycle.
 Import never previews/publishes reports, commits, pushes, or dispatches workflows. Comments remain editable, movable, duplicable and deletable through
@@ -88,9 +88,20 @@ actual source changes still require explicit recovery approval. Apply never
 synchronizes or silently approves findings and still replans fresh local evidence.
 
 Synchronization preserves faculty comments/deductions, import provenance,
-original anchor history and relocation, notes, view state, final score decisions,
-and completion/publication status. It may record repository-update metadata and
-mark the submission updated since grading through the ordinary update lifecycle.
+original anchor history and relocation, notes, view state, and final score decisions.
+It follows the same committed-content rule as Pull Latest: genuine student content
+changes between the saved grading revision and the new canonical revision reopen
+Complete/Published grading as In Progress and mark it Updated Since Grading.
+Unchanged content and recognized Graider report-only or other known generated
+output changes do not reopen grading. See the
+[repository update contract](graider-grading-module-specification.md#explicit-student-repository-update-boundary).
+The reviewed-to-current comparison separately determines recovery approval;
+an exact or administrative-equivalent review does not prove saved grading is current.
+Administrative equivalence still requires the existing bounded verification of
+every intervening commit; a publisher subject alone is insufficient.
+Existing remote published report bytes remain intact until explicit republication.
+Synchronization may record repository-update metadata. Applying imported feedback
+alone preserves the resulting lifecycle state and never publishes a report.
 Safe, nonoverlapping local changes remain present; conflicting or unverifiable
 changes are refused without discarding files or the index.
 
@@ -234,17 +245,21 @@ regular Git blobs. It never follows symlinks or reads the working tree.
   and exact excerpt. A mismatch is unresolved; line numbers are never trusted
   by themselves, and exact-SHA mismatches are not relocated.
 - `administrative`: both original SHAs remain in the plan, but trusted local Git
-  evidence proves the reviewable submission unchanged. Only the supported managed
-  grading workflow path may differ. Every inspected intervening commit must have
-  Graider's workflow deployment subject, identical object IDs/types/modes for all
-  other paths, and a regular nonexecutable workflow blob exactly matching the
-  workflow generated from trusted assignment configuration. A preexisting workflow
-  must have supported Graider ownership. Filename, ownership marker, or commit
+  evidence proves the reviewable submission unchanged. Each inspected intervening
+  commit must preserve object IDs/types/modes for every path except its supported
+  administrative path. Workflow commits require Graider's workflow deployment
+  subject and a regular nonexecutable workflow blob exactly matching the workflow
+  generated from trusted assignment configuration. A preexisting workflow must
+  have supported Graider ownership. Report commits require the publisher's exact
+  subject and only a regular nonexecutable `grading/report.html` blob addition or
+  update; report deletion, custom destinations, and combined report/source or
+  report/workflow changes are not accepted. Report-only evidence does not require
+  workflow configuration. Filename, ownership marker, or commit
   subject alone never establishes equivalence. Source anchors still verify the
   exact reviewed excerpt and unchanged current file; rubric validation is unchanged.
   Ordinary import needs no recovery approval (other warnings still need approval).
   Original source SHA/location/excerpt are retained in anchor history on apply.
-  Missing configuration, inaccessible objects, unsupported ownership, unexpected
+  Missing required workflow configuration, inaccessible objects, unsupported ownership, unexpected
   changes, or inconclusive evidence retain changed-SHA recovery behavior.
 - `changed`: reviewed commit is in current canonical history but differs.
   Requires explicit instructor recovery approval even for general comments.

@@ -852,6 +852,23 @@ sourceLocation?
 
 The reusable comment library is not consulted to recalculate old applied comments.
 
+### 20.2 Local Grading Store Ownership
+
+**User decision, 2026-12-08:** "Only one instance will ever interact with a store at a time."
+
+The supported model is exclusive application-instance ownership per local grading
+store. Existing internal concurrency within that instance remains supported;
+simultaneously running independent application instances writing the same local
+grading store are out of scope. Distinct stores and sequential restart/retry
+remain supported, with existing identity, revision, mutation and persistence
+safeguards preserved.
+
+This is an operational constraint, not a requirement for a global application
+singleton, cross-process locking, a multiwriter database, new startup restrictions
+or a change to launch policy. If supported execution within one application
+instance actually creates independent writers to the same store, investigate
+that as a separate defect; the ownership decision does not excuse it.
+
 ---
 
 ## 21. Temporary and Derived Files
@@ -1194,8 +1211,22 @@ HTTPS and GitHub SSH forms compare by exact owner/name. Fetch uses the canonical
 HTTPS target with OAuth authentication. Only a proven fast-forward is applied,
 using the existing conservative local-file preservation and history checks.
 
-Missing grading state permits a safe pull without creating a record. Existing
-state retains all grading fields and publication status; only submission SHA,
-update history, Updated Since Grading, and conservatively verified source anchors
-change. A persistence or concurrent-state failure preserves feedback and leaves
+Missing grading state permits a safe pull without creating a record. Pull Latest
+and Review Import synchronization use the same content-based lifecycle rule:
+committed student content changes between the saved grading revision and the new
+canonical revision reopen Complete/Published grading as In Progress and set
+Updated Since Grading. Unchanged content and known generated output changes,
+including recognized administrative report-only commits, do not reopen grading.
+Comparison uses committed blob identities and modes, excluding the conventional
+Graider report/results destinations, configured generated report destination,
+`.graider/` metadata, and managed grading workflow path. Unknown paths count as
+student content. Review Import's separate administrative-equivalence proof remains
+bounded and verifies each intervening commit; review/current equivalence does not
+establish equivalence to the saved grading revision.
+
+Existing feedback, deductions, notes, final score decisions, view state, publication
+evidence, and prior update history remain intact. Previously published remote report
+bytes remain available until explicit republication. The updater records submission
+SHA, update history, Updated Since Grading, and conservatively verified source anchors.
+Import-only comment application preserves lifecycle state. A persistence or concurrent-state failure preserves feedback and leaves
 the submission consistency guard active. No checks or publications run implicitly.

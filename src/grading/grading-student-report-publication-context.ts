@@ -327,7 +327,8 @@ export const prepareGradingStudentReportPublicationContext = (
         termCode: request.termCode,
         assignmentSlug: request.assignmentSlug,
         studentId: request.studentId,
-        repositoryRoot: request.repositoryRoot
+        repositoryRoot: request.repositoryRoot,
+        ...(request.mode === undefined ? {} : { mode: request.mode })
       },
       studentId: request.studentId,
       submissionCommitSha: state.submissionCommitSha,
@@ -372,7 +373,13 @@ export const renderPreparedGradingStudentReport = (
   const model = buildGradingReportModel({
     course: prepared.course,
     assignment: prepared.assignment,
-    gradingState: prepared.state,
+    // Publication renders completed grading; Published records the later remote
+    // acknowledgment. Keep that acknowledgment from changing replay bytes while
+    // retaining the actual lifecycle state for previews and stale-state checks.
+    gradingState:
+      prepared.request.mode !== "preview" && prepared.state.status === "published"
+        ? { ...prepared.state, status: "complete" }
+        : prepared.state,
     rubric: prepared.rubric,
     source: prepared.source,
     documents: input.documents ?? [],

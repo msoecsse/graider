@@ -5,6 +5,7 @@ import { updateRepositoryIdentity } from "../manifest/manifest-updater.js";
 import type { InitializedTemplateSyncAnchors, TemplateSyncResult } from "./template-sync.js";
 import { getTemplateSyncFailure } from "./template-sync-failure.js";
 import type { TemplateSyncFailure } from "./template-sync-failure.js";
+import { TemplateSyncReceiptSession, receiptError } from "./template-sync-receipt.js";
 
 const FIRST_REPOSITORY_POSITION = 1;
 
@@ -16,6 +17,11 @@ export interface AssignmentTemplateSyncProgress {
 }
 
 export interface AssignmentTemplateSyncInput {
+  /** Trusted backend path. Enables durable receipts; never supplied by renderer data. */
+  manifestPath?: string;
+  /** Trusted application state root, outside the course checkout and cache. */
+  receiptStorageRoot?: string;
+  receiptSession?: TemplateSyncReceiptSession;
   manifest: Manifest;
   /** Optional trusted manifest selector; absence preserves assignment-wide synchronization. */
   studentId?: string;
@@ -23,7 +29,8 @@ export interface AssignmentTemplateSyncInput {
   resolveCurrentTemplateCommitSha(): Promise<string>;
   runRepositorySync(
     repository: ManifestRepositoryRecord,
-    targetTemplateCommitSha: string
+    targetTemplateCommitSha: string,
+    receipts?: TemplateSyncReceiptSession
   ): Promise<{ result: TemplateSyncResult; anchors?: InitializedTemplateSyncAnchors }>;
   persistManifest(manifest: Manifest): Promise<void>;
   /** Observational only; delivery failures must not affect repository synchronization. */
@@ -67,6 +74,29 @@ export const syncAssignmentTemplate = async (
 ): Promise<AssignmentTemplateSyncResult> => {
   const guard = evaluateMutationGuard({ options: input.options });
   if (!guard.allowed) return { status: "blocked", guard, outcomes: [] };
+  if (input.manifestPath !== undefined && input.receiptSession === undefined) {
+    let session: TemplateSyncReceiptSession | undefined;
+    try {
+      if (input.receiptStorageRoot === undefined)
+        throw receiptError("trusted application receipt storage is required.");
+      session = new TemplateSyncReceiptSession(
+        input.manifestPath,
+        input.manifest,
+        input.receiptStorageRoot
+      );
+      return await syncAssignmentTemplate({ ...input, receiptSession: session });
+    } catch (error) {
+      const failure = getTemplateSyncFailure(error);
+      return {
+        status: "failure",
+        error,
+        outcomes: [],
+        ...(failure === undefined ? {} : { failure })
+      };
+    } finally {
+      session?.close();
+    }
+  }
   if (input.studentId !== undefined && input.manifest.repositoryMode === "group")
     return {
       status: "failure",
@@ -119,7 +149,12 @@ export const syncAssignmentTemplate = async (
       // Progress delivery is deliberately isolated from synchronization behavior.
     }
     try {
-      const execution = await input.runRepositorySync(repository, templateCommitSha);
+      input.receiptSession?.assertWritable();
+      const execution = await input.runRepositorySync(
+        repository,
+        templateCommitSha,
+        input.receiptSession
+      );
       const result = execution.result;
       if (execution.anchors !== undefined) {
         manifest = updateRepositoryIdentity(manifest, {
@@ -149,7 +184,11 @@ export const syncAssignmentTemplate = async (
 
   if (hasPersistedAnchorChanges) {
     try {
-      await input.persistManifest(manifest);
+      if (input.receiptSession === undefined) await input.persistManifest(manifest);
+      else
+        await input.receiptSession.checkpoint(manifest, (updated) =>
+          input.persistManifest(updated)
+        );
     } catch (persistenceError: unknown) {
       return {
         status: "completed_with_failures",

@@ -247,7 +247,7 @@ export const guardProductionLegacyClient = (client: GitHubClient): GitHubClient 
   if (!boundary) return client;
   return new Proxy(client, {
     get(target, key) {
-      const method = target[key as keyof GitHubClient];
+      const method = Reflect.get(target, key) as GitHubClient[keyof GitHubClient];
       if (typeof method !== "function") return method;
       return GITHUB_MUTATION_METHODS.includes(key as keyof GitHubClient)
         ? async (...args: unknown[]) => {

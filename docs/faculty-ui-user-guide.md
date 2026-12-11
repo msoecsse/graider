@@ -34,6 +34,13 @@ privileges in an existing GitHub organization. The packaged app includes Graider
 and its Git engine; you do not need a separate CLI install. Separate legacy CLI/local
 workflows retain their existing authentication requirements.
 
+Graider requests `read:org`, `repo`, and `workflow` OAuth permissions. An older
+saved sign-in may lack `workflow`; Graider shows a workflow permission message
+for that verified grant. Choose **Update GitHub authorization** in the account
+panel and approve workflow access in your browser before pushing template
+workflows or applying assignments. Restarting alone does not upgrade the token.
+Canceled or failed authorization preserves the previous session.
+
 **Apply Assignment** uses the GitHub account signed in to Graider, including
 immediately after creating an assignment. It does not require `gh auth login` or
 manual Git synchronization. Apply checks current course access and revision before
@@ -54,6 +61,10 @@ that local folder changes are excluded. Already-published commits, unpublished
 commits, uncommitted configuration, and untracked manifests in that folder do not
 block these views or become authoritative cached data. Use **Refresh courses** to
 load newly published assignments; no restart or manual cache cleanup is needed.
+The notice can remain after a successful refresh: it identifies the verified-cache
+read path, not a failed refresh or a mutation block. Refresh does not publish or
+discard local work. For a blocked change, follow the specific source, authorization,
+or revision diagnostic.
 
 Assignment lifecycle state also checks the existing local assignment manifest.
 For registered legacy courses this requires the source revision and faculty
@@ -63,6 +74,10 @@ you do not need to Apply again. This check does not contact GitHub or move,
 recreate, or overwrite submissions or grading data. Missing, invalid, or
 unverifiable manifest evidence does not mark Apply complete. Resolve source
 validation problems before grading; do not reapply just to repair navigation.
+Student access-page status reads repository links from the same verified local
+Apply evidence. If that evidence cannot be verified, Graider withholds links and
+reports the source problem. Missing evidence does not prove that student
+repositories are absent on GitHub.
 Local grading and publication retain their source checks. A stale editor must reload
 before saving against a newer GitHub revision.
 
@@ -346,6 +361,15 @@ then rerun Apply to finish the tracked setup. A workflow-file permission failure
 requires a credential authorized to modify workflow files as well as repository
 contents; follow the [token permission guidance](github-token-permissions.md).
 Existing repositories and valid managed workflows are retained.
+Finish Apply checks current repository identities, permissions, Actions settings and
+workflow contents before deciding what still needs changing. It retains completed
+writes and retries recorded baseline failures without requiring student checkouts.
+Resolved creation errors clear only after the tracked repository identity and any
+required baseline recovery are verified and saved. Unrelated errors remain visible.
+A course-level cache or authorization warning is a separate safety check: resolving
+Apply errors does not authorize a new assignment while that course check is blocked.
+For a persistent 404, retain the operation, endpoint, request method and status from
+the diagnostic; a Contents GET and a Contents PUT can require different recovery.
 An invitation warning means the student must accept the repository invitation.
 Confirm required permissions and grading checks before sharing repository links.
 
@@ -428,6 +452,12 @@ Graider reads the configured template repository, branch, and workflow path
 workflow preview, and select **Confirm push** only for a safe, authorized
 template repository. If a required custom workflow is missing, provide it in
 the template before dispatching grading.
+
+When the file is missing, enter a draft and use **Preview save** followed by
+**Confirm push** to create it. Push failures remain visible and retain the draft;
+review the error and preview again before retrying. After a successful push,
+Graider refreshes the template file's revision for subsequent edits. These
+editor pushes affect the template repository only.
 
 For a managed `java-junit-checkstyle` assignment, the template copy is not
 required for readiness: Apply deploys the canonical workflow to applicable
@@ -744,6 +774,34 @@ optional remote template or workflow readiness checks are unavailable. Local
 grading requires your verified Graider account and authorized local course state;
 it does not require GitHub CLI sign-in or another course synchronization. Remote
 readiness restrictions still apply to GitHub-dependent operations.
+Local Assignment Detail labels intentionally skipped template and workflow checks
+**Not checked**, with **Partially checked** readiness. Use **Preview Apply** (or
+**Finish Apply** for a partial setup) to check current remote readiness before
+confirming any changes. If authorization is missing, open **Faculty settings**,
+review the GitHub account/organization status, and choose **Update GitHub
+authorization** when additional permissions are needed. Existing saved grants do
+not gain the `workflow` permission merely by rebuilding Graider.
+**Setup requires attention** reflects errors recorded for Apply operations; a
+successful template update does not clear unrelated provisioning errors.
+
+If a template update reports that sync state could not be saved, keep its local
+recovery files in Graider’s application data (`template-sync-receipts`). The next explicit update of the
+affected repository can verify the original pushed commit and finish saving its
+anchors without pushing another update. Opening the app, viewing the assignment,
+and grading do not run this recovery. Missing/corrupt evidence, changed repository
+identity or target, divergent history, and interrupted conflict-branch/PR operations
+require manual reconciliation; do not delete the evidence or repeatedly retry.
+Known interruptions from versions predating receipts also require manual review;
+matching files or commit messages alone cannot prove a prior successful update.
+
+Review the per-repository Apply results before confirming a retry. Choose **Review saved
+Apply failures** to open Diagnostics. **Saved Apply failures — awaiting
+re-verification** shows the last recorded failed operations, safe error codes and
+HTTP statuses when recorded, affected repository/student context when available,
+and remediation. Opening or refreshing this view does not check these failures on
+GitHub; they may already be resolved remotely. Missing details are identified as
+unavailable. Use **Preview Apply** or **Finish Apply** to review current readiness
+before confirming changes. Saved failures remain separate from readiness diagnostics.
 
 Opening an assignment selects the first student needing grading in your current
 student sort order. If everyone is complete or published, it selects the first
@@ -895,7 +953,7 @@ reviewed SHA, current canonical SHA, and finding counts. Ready findings start
 selected; **Apply Reviews** adds the selected feedback to ordinary grading.
 
 When local Git evidence verifies that only Graider's managed grading workflow
-changed, the preview explains that the reviewable submission is unchanged.
+or generated `grading/report.html` changed, the preview explains that the reviewable submission is unchanged.
 Both SHAs remain visible and ordinary import needs no recovery approval.
 Other warnings, such as a rubric name fallback, still require approval.
 
@@ -907,6 +965,10 @@ findings or approve them one at a time with **Process with recovery**. Unresolve
 source locations, invalid rubric associations, and duplicates remain blocked.
 Approval adds no comments until you choose **Apply Reviews**.
 
+Duplicate findings distinguish **Already imported — preserved** (saved provenance)
+from **Duplicate of earlier selected review — not yet imported** (a key reserved
+earlier in this selection). Both remain blocked; saved provenance takes precedence.
+
 If the local student checkout is behind a reviewed commit, Review Import tries
 one safe synchronization per student using your GitHub session. It verifies the
 reviewed commit in the trusted remote branch and advances only by fast-forward
@@ -914,11 +976,16 @@ to its latest HEAD. The preview names the updated student and canonical SHA, and
 revalidates the same JSON automatically. Ordinary imports whose history is already
 available stay local and make no additional remote requests.
 
-Synchronization preserves grading work, notes, scores, completion/publication
-state, imported provenance, source-anchor history, and safe local changes. It
-adds no imported feedback until **Apply Reviews**. Closing the preview preserves
-any completed synchronization. Actual student changes still require recovery
-approval; verified Graider workflow-only changes do not.
+Synchronization preserves grading work, notes, scores, imported provenance,
+source-anchor history, and safe local changes. Like **Pull latest changes**, genuine
+committed student content changes since the saved grading revision reopen Complete
+or Published grading as In Progress and show **Updated Since Grading**. Unchanged
+content and recognized report-only or known generated output changes do not reopen
+grading. Previously published remote feedback remains available until you explicitly
+republish it. **Apply Reviews** alone preserves lifecycle state and never publishes.
+Synchronization adds no imported feedback until **Apply Reviews**. Closing the preview
+preserves any completed synchronization. Changes since the reviewed revision require recovery
+approval; verified Graider workflow or generated report changes do not.
 
 If synchronization is blocked, follow its diagnostic: sign in again, check network
 or repository access, or review local conflicts, divergence, or concurrent work

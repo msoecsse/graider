@@ -14,6 +14,10 @@ import {
 } from "../../src/github/github-retry.js";
 import { loadManifest } from "../../src/manifest/manifest-loader.js";
 import { createManifestPath } from "../../src/manifest/manifest-paths.js";
+import { writeManifest } from "../../src/manifest/manifest-renderer.js";
+import { readAssignmentApplyState } from "../../src/assignment-detail/assignment-apply-state.js";
+import { buildAssignmentDetail } from "../../src/assignment-detail/assignment-detail-builder.js";
+import { buildAssignmentApplyPreview } from "../../src/apply-preview/apply-preview-builder.js";
 
 enum TestNumber {
   TemplateRepositoryId = 101,
@@ -28,6 +32,7 @@ const TEMPLATE_REPO = "lab04-template";
 const TEMPLATE_BRANCH = "main";
 const README_FILE = "README.md";
 const APPLY_TIMESTAMP = "2026-09-01T14:30:00.000Z";
+const HTTP_FORBIDDEN = 403;
 const JONES_REPOSITORY = "27s1-se2030-lab04-seanjones";
 const PATEL_REPOSITORY = "27s1-se2030-lab04-mayapatel";
 const CONFIG_FAILURE_ASSIGNMENT_FILE = "terms/27s1/assignments/lab04/assignment.yml";
@@ -85,6 +90,124 @@ const createReadyClient = (): FakeGitHubClient =>
   });
 
 describe("apply recovery", () => {
+  it.each([false, true])(
+    "replaces only retried operation errors in aggregate and repository evidence (already satisfied=%s)",
+    async (alreadySatisfied) => {
+      const cwd = copyFixtureToTemp();
+      const githubClient = createReadyClient();
+      const apply = () =>
+        runApplyCommand({
+          cwd,
+          assignmentFile: ASSIGNMENT_FILE,
+          options: yesOptions,
+          githubClient,
+          clock: fixedClock,
+          retryOptions: { maxAttempts: 1, sleep: async () => {} }
+        });
+      const manifestPath = createManifestPath(cwd, "27s1", "lab04").absolutePath;
+      const saved = () => {
+        const loaded = loadManifest(manifestPath);
+        if (loaded.status !== "loaded") throw new Error("Expected persisted Apply evidence.");
+        return loaded.manifest;
+      };
+      const operations = () => ({
+        aggregate: saved().errors.map((diagnostic) => diagnostic.context?.operationType),
+        repository: saved().repositories[0]?.errors.map(
+          (diagnostic) => diagnostic.context?.operationType
+        )
+      });
+      githubClient.failNext("addCollaborator", "permission_denied", {
+        statusCode: HTTP_FORBIDDEN
+      });
+      githubClient.failNext("enableActions", "permission_denied", {
+        statusCode: HTTP_FORBIDDEN
+      });
+      expect((await apply()).errors).toHaveLength(2);
+      expect(operations()).toEqual({
+        aggregate: ["add_student_collaborator", "enable_actions"],
+        repository: ["add_student_collaborator", "enable_actions"]
+      });
+      expect(readAssignmentApplyState(cwd, manifestPath)).toBe("partially_applied");
+
+      if (alreadySatisfied)
+        await githubClient.addCollaborator({
+          owner: ORGANIZATION,
+          repo: JONES_REPOSITORY,
+          username: "seanjones",
+          permission: "admin"
+        });
+      const grantsBefore = githubClient.mutations.addedCollaborators.length;
+      githubClient.failNext("enableActions", "permission_denied", {
+        statusCode: HTTP_FORBIDDEN
+      });
+      expect((await apply()).errors).toHaveLength(1);
+      expect(operations()).toEqual({
+        aggregate: ["enable_actions"],
+        repository: ["enable_actions"]
+      });
+      expect(githubClient.mutations.addedCollaborators).toHaveLength(
+        grantsBefore + (alreadySatisfied ? 0 : 1)
+      );
+      expect(readAssignmentApplyState(cwd, manifestPath)).toBe("partially_applied");
+
+      expect((await apply()).errors).toEqual([]);
+      expect(operations()).toEqual({ aggregate: [], repository: [] });
+      expect(readAssignmentApplyState(cwd, manifestPath)).toBe("applied");
+      const completed = saved();
+      const mutations = structuredClone(githubClient.mutations);
+      expect((await apply()).errors).toEqual([]);
+      expect(saved()).toEqual(completed);
+      expect(githubClient.mutations).toEqual(mutations);
+    }
+  );
+
+  it("retains unattempted errors through Apply and read-only detail/preview", async () => {
+    const cwd = copyFixtureToTemp();
+    const githubClient = createReadyClient();
+    const applyInput = {
+      cwd,
+      assignmentFile: ASSIGNMENT_FILE,
+      options: yesOptions,
+      githubClient,
+      clock: fixedClock,
+      retryOptions: { maxAttempts: 1, sleep: async () => {} }
+    };
+    expect((await runApplyCommand(applyInput)).errors).toEqual([]);
+    const manifestPath = createManifestPath(cwd, "27s1", "lab04").absolutePath;
+    const loaded = loadManifest(manifestPath);
+    if (loaded.status !== "loaded") throw new Error("Expected persisted Apply evidence.");
+    const skippedWorkflowError = {
+      code: "grading_workflow_missing",
+      severity: "error" as const,
+      message: "Historical workflow verification failed.",
+      context: { operationType: "verify_grading_workflow", repositoryName: JONES_REPOSITORY }
+    };
+    const otherRepositoryError = {
+      ...skippedWorkflowError,
+      context: { operationType: "enable_actions", repositoryName: "other-repository" }
+    };
+    expect(
+      writeManifest(manifestPath, {
+        ...loaded.manifest,
+        errors: [skippedWorkflowError, otherRepositoryError],
+        repositories: loaded.manifest.repositories.map((record) => ({
+          ...record,
+          errors: [skippedWorkflowError]
+        }))
+      }).status
+    ).toBe("success");
+    expect((await runApplyCommand(applyInput)).errors).toEqual([]);
+    const persisted = fs.readFileSync(manifestPath, "utf8");
+    const detail = await buildAssignmentDetail(applyInput);
+    await buildAssignmentApplyPreview(applyInput);
+    expect(detail.applyState?.status).toBe("partially_applied");
+    expect(fs.readFileSync(manifestPath, "utf8")).toBe(persisted);
+    const remaining = loadManifest(manifestPath);
+    if (remaining.status !== "loaded") throw new Error("Expected persisted Apply evidence.");
+    expect(remaining.manifest.errors).toEqual([skippedWorkflowError, otherRepositoryError]);
+    expect(remaining.manifest.repositories[0]?.errors).toEqual([skippedWorkflowError]);
+  });
+
   it("reconciles create errors after GitHub created the repository without exposing transient errors", async () => {
     const cwd = copyFixtureToTemp();
     const githubClient = createReadyClient();

@@ -394,7 +394,7 @@ const buildResult = (
   if (mappings.manifestStatus === "not_applied")
     diagnostics.push(
       diagnostic(
-        "Repositories not created yet. Apply the assignment before generating the access page."
+        "No verified Apply manifest is available for repository links. Review the course source and Apply results before generating the access page; repositories may already exist on GitHub."
       )
     );
   if (summary.missingRepository > 0)

@@ -1,4 +1,9 @@
 import { getTemplateSyncFailure, type TemplateSyncFailure } from "./template-sync-failure.js";
+import {
+  receiptError,
+  type TemplateSyncReceipt,
+  type TemplateSyncReceiptOperation
+} from "./template-sync-receipt.js";
 
 /** A file tree keyed by repository-relative POSIX path. Blob identifiers are opaque to this layer. */
 export type TemplateTree = Readonly<Record<string, string>>;
@@ -31,6 +36,7 @@ export type TemplateFileChange =
   | { path: string; status: "modified"; before: string; after: string };
 
 export interface ApplyTemplateDeltaInput {
+  receipt?: TemplateSyncReceiptOperation;
   templateRepository: TemplateRepositoryRef;
   studentRepository: StudentRepositoryRef;
   /** The template-side merge base, never the student's whole repository tree. */
@@ -108,6 +114,7 @@ export interface TemplateSyncPullRequestGateway {
  * worktree/index before returning.
  */
 export interface TemplateSyncGitGateway {
+  verifyReceipt?(receipt: TemplateSyncReceipt): Promise<void>;
   getTree(repository: TemplateRepositoryRef, commitSha: string): Promise<TemplateTree>;
   getDefaultBranchCommitSha(repository: StudentRepositoryRef): Promise<string>;
   recoverStudentBaseline(
@@ -123,6 +130,7 @@ export interface TemplateSyncGitGateway {
 }
 
 export interface TemplateSyncInput {
+  receipt?: TemplateSyncReceiptOperation;
   templateRepository: TemplateRepositoryRef;
   studentRepository: StudentRepositoryRef;
   currentTemplateCommitSha: string;
@@ -239,6 +247,42 @@ export const computeTemplateDelta = (
 };
 
 export const syncTemplateUpdate = async (input: TemplateSyncInput): Promise<TemplateSyncResult> => {
+  try {
+    const receipt = input.receipt?.read();
+    if (receipt !== undefined && receipt !== null) {
+      if (receipt.kind !== "default")
+        throw receiptError(
+          "an interrupted conflict-branch operation needs explicit manual PR/ref reconciliation; no branch or PR will be recreated."
+        );
+      if (
+        receipt.defaultBranch !== input.studentRepository.defaultBranch ||
+        receipt.branch !== input.studentRepository.defaultBranch ||
+        receipt.binding.target !== input.currentTemplateCommitSha ||
+        (input.anchors.templateCommitSha !== undefined &&
+          input.anchors.templateCommitSha !== receipt.templateBase &&
+          input.anchors.templateCommitSha !== receipt.binding.target) ||
+        (input.anchors.studentDefaultBranchCommitSha !== undefined &&
+          input.anchors.studentDefaultBranchCommitSha !== receipt.studentBaseline &&
+          input.anchors.studentDefaultBranchCommitSha !== receipt.intendedCommit)
+      )
+        throw receiptError(
+          "the branch, target or original baseline differs from the prepared operation."
+        );
+      if (input.gateway.verifyReceipt === undefined)
+        throw receiptError("this Git gateway cannot verify the receipt history.");
+      await input.gateway.verifyReceipt(receipt);
+      input.receipt?.confirm();
+      await input.updateAnchors({
+        templateCommitSha: receipt.binding.target,
+        studentDefaultBranchCommitSha: receipt.intendedCommit,
+        templateSyncBaselineStatus: "initialized"
+      });
+      return { status: "updated", commitSha: receipt.intendedCommit };
+    }
+  } catch (error: unknown) {
+    const failure = getTemplateSyncFailure(error);
+    return { status: "failure", error, ...(failure === undefined ? {} : { failure }) };
+  }
   let anchors = input.anchors;
   if (!hasInitializedAnchors(anchors)) {
     const recoveredAnchors = await recoverLegacyTemplateSyncAnchors(input);
@@ -270,6 +314,7 @@ export const syncTemplateUpdate = async (input: TemplateSyncInput): Promise<Temp
     ]);
     const changes = computeTemplateDelta(baseTree, targetTree);
     const applied = await syncInput.gateway.applyAndPushTemplateDelta({
+      ...(input.receipt === undefined ? {} : { receipt: input.receipt }),
       templateRepository: syncInput.templateRepository,
       studentRepository: syncInput.studentRepository,
       templateBaseCommitSha: initializedAnchors.templateCommitSha,
@@ -282,6 +327,7 @@ export const syncTemplateUpdate = async (input: TemplateSyncInput): Promise<Temp
     if (applied.status === "conflict") {
       const branchName = createTemplateUpdateBranchName(syncInput.currentTemplateCommitSha);
       await syncInput.gateway.prepareConflictBranch({
+        ...(input.receipt === undefined ? {} : { receipt: input.receipt }),
         templateRepository: syncInput.templateRepository,
         studentRepository: syncInput.studentRepository,
         templateBaseCommitSha: initializedAnchors.templateCommitSha,
@@ -298,6 +344,7 @@ export const syncTemplateUpdate = async (input: TemplateSyncInput): Promise<Temp
         title: TEMPLATE_UPDATE_TITLE,
         body: TEMPLATE_UPDATE_BODY
       });
+      input.receipt?.completeConflict();
       return {
         status: "pull_request_created",
         pullRequest,
@@ -306,6 +353,7 @@ export const syncTemplateUpdate = async (input: TemplateSyncInput): Promise<Temp
       };
     }
 
+    input.receipt?.confirm();
     await syncInput.updateAnchors({
       templateCommitSha: syncInput.currentTemplateCommitSha,
       studentDefaultBranchCommitSha: applied.commitSha,
@@ -438,6 +486,11 @@ export const reconcileTemplateUpdatePullRequest = async (
         ...(await cleanupTemplateUpdateBranch(input, branchName))
       };
     }
+
+    if (input.receipt !== undefined)
+      throw receiptError(
+        "the merged conflict PR has no proven original merge anchor. Reconcile its exact merge commit manually; the current student HEAD will not be adopted."
+      );
 
     const studentDefaultBranchCommitSha = await input.gateway.getDefaultBranchCommitSha(
       input.studentRepository

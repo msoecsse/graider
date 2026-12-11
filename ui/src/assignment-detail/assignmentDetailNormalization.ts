@@ -194,7 +194,10 @@ export const normalizeAssignmentDetail = (
       mode: getString(studentReports, "mode")
     },
     applyState: {
-      status: getString(applyState, "status")
+      status: getString(applyState, "status"),
+      savedDiagnostics: normalizeAssignmentDetailDiagnostics(
+        Array.isArray(applyState.savedDiagnostics) ? applyState.savedDiagnostics : []
+      )
     },
     actions: normalizeActions(detail.actions)
   };

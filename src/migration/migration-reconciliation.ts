@@ -217,7 +217,7 @@ const runPublishedMigration = async (
     }
     const guarded = new Proxy(input.client, {
       get(target, key) {
-        const method = target[key as keyof ReconciliationClient];
+        const method = Reflect.get(target, key) as ReconciliationClient[keyof ReconciliationClient];
         return typeof method !== "function"
           ? method
           : async (...args: unknown[]) => {

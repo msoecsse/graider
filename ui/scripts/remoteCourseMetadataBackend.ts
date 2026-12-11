@@ -341,7 +341,8 @@ export const validateTransaction = (root: string, organization: string): void =>
 };
 
 export { registerCourseRuntimeRoot } from "../../src/core/course-runtime-paths.js";
-export { readAssignmentApplyState } from "../../src/assignment-detail/assignment-apply-state.js";
+export { readAssignmentApplySummary } from "../../src/assignment-detail/assignment-apply-state.js";
+export { readAssignmentRepositoryMappings } from "../../src/repository-mappings/repository-mappings-builder.js";
 export {
   legacyCourseWriteIncompatible,
   legacyCourseContentIncompatible

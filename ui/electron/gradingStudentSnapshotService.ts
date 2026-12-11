@@ -12,11 +12,13 @@ import {
   type LocalRepositoryResolution
 } from "./localRepositoryLocator.js";
 import { readLocalRepositoryHead, type LocalRepositoryHeadResult } from "./localRepositoryHead.js";
+import { traceGradingSnapshot, type GradingSnapshotTrace } from "./gradingSnapshotTrace.js";
 
 export interface GradingStudentSnapshotRequest extends FacultyScopeServiceRequest {
   readonly courseFolderId: string;
   readonly assignmentSlug: string;
   readonly studentId: string;
+  readonly snapshotPurpose?: unknown;
 }
 
 export interface ManualAdjustmentDto {
@@ -82,7 +84,10 @@ interface BackendRequest {
 }
 
 export interface GradingStudentSnapshotBackend {
-  loadGradingStudentSnapshotContext(request: BackendRequest): GradingStudentSnapshotResult;
+  loadGradingStudentSnapshotContext(
+    request: BackendRequest,
+    trace?: GradingSnapshotTrace
+  ): GradingStudentSnapshotResult;
   readGradingStudentSubmissionTime?(request: {
     readonly courseRoot: string;
     readonly termCode: string;
@@ -115,43 +120,48 @@ export const createGradingStudentSnapshotService = (
       resolveLocalStudentRepository(getLocalRepositoryLocatorPath(request.userDataPath), request));
   const readHead = dependencies.readHead ?? readLocalRepositoryHead;
   const getBackend = () => measureGradingBackend((dependencies.loadBackend ?? loadBackend)());
-  return async (request) => {
-    const scope = resolveFacultyScope(request);
-    if (scope.status !== "success") return { status: scope.status };
-    if (!scope.students.some((student) => student.studentId === request.studentId))
-      return { status: "student_not_accessible" };
-    const repository = resolveRepository(request);
-    if (repository.status !== "success") return repository;
-    const head = await readHead(repository.localPath);
-    if (head.status !== "success") return head;
-    const backend = getBackend();
-    const snapshot = backend.loadGradingStudentSnapshotContext({
-      courseFolderPath: request.courseFolderPath,
-      termCode: request.termCode,
-      assignmentSlug: request.assignmentSlug,
-      studentId: request.studentId,
-      currentSubmissionCommitSha: head.submissionCommitSha
-    });
-    if (snapshot.status !== "success") return snapshot;
-    // Timing is informational: unavailable local history must not block grading.
-    let submittedAt: string | null | undefined;
-    try {
-      submittedAt = await backend.readGradingStudentSubmissionTime?.({
-        courseRoot: request.courseFolderPath,
+  return (request) =>
+    traceGradingSnapshot(request, async (trace) => {
+      const scope = resolveFacultyScope(request);
+      if (scope.status !== "success") return { status: scope.status };
+      if (!scope.students.some((student) => student.studentId === request.studentId))
+        return { status: "student_not_accessible" };
+      const repository = resolveRepository(request);
+      if (repository.status !== "success") return repository;
+      const head = await readHead(repository.localPath);
+      if (head.status !== "success") return head;
+      const backend = getBackend();
+      const backendRequest: BackendRequest = {
+        courseFolderPath: request.courseFolderPath,
         termCode: request.termCode,
         assignmentSlug: request.assignmentSlug,
         studentId: request.studentId,
-        repositoryRoot: repository.localPath,
-        submissionCommitSha: head.submissionCommitSha
-      });
-    } catch {
-      submittedAt = null;
-    }
-    return {
-      ...snapshot,
-      ...(submittedAt == null ? {} : { lastStudentWorkAt: submittedAt })
-    };
-  };
+        currentSubmissionCommitSha: head.submissionCommitSha
+      };
+      const snapshot =
+        trace === undefined
+          ? backend.loadGradingStudentSnapshotContext(backendRequest)
+          : backend.loadGradingStudentSnapshotContext(backendRequest, trace);
+      if (snapshot.status !== "success") return snapshot;
+      // Timing is informational: unavailable local history must not block grading.
+      let submittedAt: string | null | undefined;
+      try {
+        submittedAt = await backend.readGradingStudentSubmissionTime?.({
+          courseRoot: request.courseFolderPath,
+          termCode: request.termCode,
+          assignmentSlug: request.assignmentSlug,
+          studentId: request.studentId,
+          repositoryRoot: repository.localPath,
+          submissionCommitSha: head.submissionCommitSha
+        });
+      } catch {
+        submittedAt = null;
+      }
+      return {
+        ...snapshot,
+        ...(submittedAt == null ? {} : { lastStudentWorkAt: submittedAt })
+      };
+    });
 };
 
 export const loadGradingStudentSnapshot = (

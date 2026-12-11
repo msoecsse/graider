@@ -6,10 +6,12 @@ import { buildAssignmentBreadcrumbs } from "../dashboard/breadcrumbHelpers";
 import { RouteLoading, RouteNotFound } from "../dashboard/RouteNotFound";
 import { useResolvedAssignmentSelection } from "../dashboard/useRouteResolution";
 import { getAssignmentDetailPath, toRouteSlug } from "../dashboard/routePaths";
+import { useDashboardData } from "../dashboard/DashboardDataContext";
 
 export const ApplyPreviewRoute = (): ReactElement => {
   const resolution = useResolvedAssignmentSelection();
   const navigate = useNavigate();
+  const { handleRefreshAssignmentLifecycle } = useDashboardData();
 
   if (resolution.status === "loading") return <RouteLoading />;
   if (resolution.status === "not_found") return <RouteNotFound reason={resolution.reason} />;
@@ -27,6 +29,9 @@ export const ApplyPreviewRoute = (): ReactElement => {
       <ApplyPreviewPage
         selection={selection}
         assignmentDetail={null}
+        onApplied={() => {
+          void handleRefreshAssignmentLifecycle(selection);
+        }}
         onRefreshAssignmentDetail={() => {
           navigate(assignmentDetailPath);
         }}

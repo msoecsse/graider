@@ -175,7 +175,8 @@ const planReview = async (
   const findings: FindingPlan[] = [];
   for (const finding of review.findings) {
     const key = reviewFindingKey(review.reviewId, finding.id);
-    const duplicate = existing.has(key) || seen.has(key);
+    const duplicateSource = existing.has(key) ? "persisted" : seen.has(key) ? "batch" : null;
+    const duplicate = duplicateSource !== null;
     const rubric = mapReviewRubric(finding, context);
     const anchor = await planReviewAnchor(
       finding,
@@ -189,8 +190,12 @@ const planReview = async (
     if (duplicate)
       findingDiagnostics.push(
         diagnostic(
-          "finding_already_imported",
-          "Finding already exists in grading state or an earlier file in this batch; preserve the existing comment."
+          duplicateSource === "persisted"
+            ? "finding_already_imported"
+            : "finding_reserved_in_batch",
+          duplicateSource === "persisted"
+            ? "Finding already exists in grading state; preserve the existing comment."
+            : "Duplicate of earlier selected review — not yet imported."
         )
       );
     const invalid = shaState === "unrelated" || rubric.status === "unresolved";
@@ -220,6 +225,7 @@ const planReview = async (
       },
       status,
       duplicate,
+      duplicateSource,
       rubric,
       anchor,
       diagnostics: findingDiagnostics,

@@ -113,7 +113,7 @@ describe("faculty session", () => {
     expect(url.searchParams.get("client_id")).toBe(GITHUB_OAUTH_CLIENT_ID);
     expect(url.searchParams.get("redirect_uri")).toBe("http://127.0.0.1:54321/callback");
     expect(url.searchParams.get("code_challenge_method")).toBe("S256");
-    expect(url.searchParams.get("scope")).toBe("read:org repo");
+    expect(url.searchParams.get("scope")?.split(" ")).toEqual(["read:org", "repo", "workflow"]);
     expect(url.searchParams.get("state")).toBeTruthy();
     const exchange = f.network.exchange.mock.calls[0][0];
     expect(exchange).toMatchObject({
@@ -515,6 +515,7 @@ describe("private course discovery capability and transactional upgrades", () =>
       f.store.load.mockResolvedValue(TOKEN);
       f.network.verifyAccount.mockResolvedValue({
         identity: IDENTITY,
+        scopes: ["read:org"],
         organizationCapability: true,
         repositoryCapability: false
       });
@@ -533,7 +534,7 @@ describe("private course discovery capability and transactional upgrades", () =>
       expect(f.store.save).not.toHaveBeenCalled();
       expect(f.store.delete).not.toHaveBeenCalled();
       expect(new URL(f.openBrowser.mock.calls[0][0]).searchParams.get("scope")).toBe(
-        "read:org repo"
+        "read:org repo workflow"
       );
     }
   );

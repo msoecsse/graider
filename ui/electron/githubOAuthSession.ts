@@ -248,6 +248,11 @@ export class GithubOAuthSession {
               : "required",
             repositoryPermission: this.authorization.repositoryCapability ? "available" : "required"
           };
+        } else {
+          this.authorization = {
+            ...snapshot,
+            scopes: snapshot.scopes.filter((scope) => account.scopes.includes(scope))
+          };
         }
       }
     } catch (error) {
@@ -843,7 +848,19 @@ export class GithubOAuthSession {
   }
   constructor(private readonly deps: Dependencies) {}
   getState(): GithubOAuthState {
-    return { ...this.state, busy: this.active !== null };
+    // Requesting an added scope does not upgrade an already saved token. Diagnose only
+    // from verified grant evidence, preserving other messages and the usable session.
+    const workflowMessage =
+      this.state.status === "signed_in" &&
+      this.authorization?.valid &&
+      !this.authorization.scopes.includes("workflow")
+        ? "GitHub workflow permission is missing. Update GitHub authorization to grant workflow access before pushing template workflows or applying assignments."
+        : null;
+    return {
+      ...this.state,
+      busy: this.active !== null,
+      message: [this.state.message, workflowMessage].filter(Boolean).join(" ") || null
+    };
   }
   restore(): Promise<void> {
     this.restored ??= measureStartup("oauth_restore", () => this.restoreStored());

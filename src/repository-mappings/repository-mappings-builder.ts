@@ -5,8 +5,32 @@ import type { Diagnostic } from "../diagnostics/diagnostic.js";
 import { loadManifest } from "../manifest/manifest-loader.js";
 import { createManifestPath } from "../manifest/manifest-paths.js";
 import { normalizeManifestRepositories } from "../manifest/repository-targets.js";
+import { readAssignmentRuntimeManifest } from "../assignment-detail/assignment-apply-state.js";
 
 const COMMAND_NAME = "assignment repository-mappings";
+
+/** Main-owned runtime evidence; metadata/source authorization is checked by the caller. */
+export const readAssignmentRepositoryMappings = (root: string, manifestPath: string) => {
+  const loaded = readAssignmentRuntimeManifest(root, manifestPath);
+  if (loaded?.status === "missing")
+    return { manifestStatus: "not_applied" as const, mappings: [], diagnostics: [] };
+  if (loaded?.status !== "loaded")
+    return {
+      manifestStatus: "unavailable" as const,
+      mappings: [],
+      diagnostics: [
+        {
+          message:
+            "Apply manifest evidence could not be verified. Review the course source and manifest before generating repository links."
+        }
+      ]
+    };
+  return {
+    manifestStatus: "present" as const,
+    mappings: normalizeManifestRepositories(loaded.manifest).studentMappings,
+    diagnostics: [...loaded.warnings, ...loaded.errors].map(({ message }) => ({ message }))
+  };
+};
 
 export interface AssignmentRepositoryMappingsResult {
   readonly schemaVersion: 1;
@@ -97,7 +121,7 @@ export const buildAssignmentRepositoryMappings = ({
       [
         createConfigDiagnostic(
           "assignment_not_applied",
-          "Repositories have not been created for this assignment yet.",
+          "No Apply manifest is available in this course data source. This does not establish whether repositories exist on GitHub.",
           { manifestPath: manifestPath.relativePath }
         )
       ]

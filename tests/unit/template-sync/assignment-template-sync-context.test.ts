@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import { loadGraiderConfig } from "../../../src/config/config-loader.js";
 import { loadManifest } from "../../../src/manifest/manifest-loader.js";
 import { FakeGitHubClient } from "../../../src/github/fake-github-client.js";
+import { runProductionAssignmentTemplateSync } from "../../../src/template-sync/production-assignment-template-sync-bridge.js";
+import { runProductionAssignmentTemplateSyncService } from "../../../src/template-sync/production-assignment-template-sync-service.js";
 import {
   createAssignmentTemplateSyncContextService,
   type AssignmentTemplateSyncContextDependencies
@@ -52,6 +54,72 @@ const setup = () => {
 };
 
 describe("assignment template-sync main-process context", () => {
+  it("rejects receipt storage inside the selected course before any request", async () => {
+    const { service, dependencies } = setup();
+    expect(
+      await service.execute(
+        { ...request, confirmed: true },
+        {
+          ...credentials,
+          receiptStorageRoot: request.courseFolderPath
+        }
+      )
+    ).toMatchObject({ status: "failure" });
+    expect(dependencies.runSync).not.toHaveBeenCalled();
+  });
+  it("projects a production identity rejection without cloning or saving anchors", async () => {
+    const { dependencies, service } = setup();
+    const client = new FakeGitHubClient();
+    vi.spyOn(client, "getRepository").mockResolvedValue(null);
+    vi.spyOn(client, "getTemplateRepository").mockResolvedValue({
+      owner: "example-org",
+      name: "lab04-template",
+      fullName: "example-org/lab04-template",
+      id: 1,
+      private: true,
+      archived: false,
+      defaultBranch: "main",
+      htmlUrl: "https://github.com/example-org/lab04-template",
+      isTemplate: true,
+      branches: ["main"],
+      files: [],
+      latestCommitSha: "current-remote-sha"
+    });
+    const executor =
+      vi.fn<NonNullable<Parameters<typeof runProductionAssignmentTemplateSync>[0]["executor"]>>();
+    dependencies.runSync.mockImplementation((input) =>
+      runProductionAssignmentTemplateSyncService({
+        ...input,
+        bridge: (bridgeInput) => {
+          const { manifestPath, ...isolatedInput } = bridgeInput;
+          expect(manifestPath).toEqual(expect.stringContaining("manifest.yml"));
+          return runProductionAssignmentTemplateSync({ ...isolatedInput, executor });
+        }
+      })
+    );
+
+    const result = await service.execute(
+      { ...request, studentId: "jones", confirmed: true },
+      { githubClient: client, transportToken: "private-test-transport" }
+    );
+
+    expect(result).toEqual({
+      status: "partial_success",
+      outcomes: [
+        {
+          studentId: "jones",
+          status: "failed",
+          failureStage: "invalid_repository",
+          message:
+            "Student repository identity could not be verified. Check repository access and assignment mappings before retrying."
+        }
+      ]
+    });
+    expect(executor).not.toHaveBeenCalled();
+    expect(dependencies.writeManifest).not.toHaveBeenCalled();
+    expect(JSON.stringify(result)).not.toMatch(/private-test-transport|manifest|workspace|cause/);
+  });
+
   it("resolves a selected student to the trusted manifest repository before executing", async () => {
     const { dependencies, service } = setup();
 

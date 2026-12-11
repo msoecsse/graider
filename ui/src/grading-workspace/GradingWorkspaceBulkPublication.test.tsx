@@ -334,9 +334,21 @@ describe("GradingWorkspacePage publish review", () => {
       .closest("tr");
     expect(linusRow).toHaveTextContent("Publication stale");
 
-    expect(loadSnapshot).toHaveBeenCalledWith({ ...REQUEST, studentId: "ada" });
-    expect(loadSnapshot).toHaveBeenCalledWith({ ...REQUEST, studentId: "grace" });
-    expect(loadSnapshot).toHaveBeenCalledWith({ ...REQUEST, studentId: "linus" });
+    expect(loadSnapshot).toHaveBeenCalledWith({
+      ...REQUEST,
+      studentId: "ada",
+      snapshotPurpose: "background-summary"
+    });
+    expect(loadSnapshot).toHaveBeenCalledWith({
+      ...REQUEST,
+      studentId: "grace",
+      snapshotPurpose: "background-summary"
+    });
+    expect(loadSnapshot).toHaveBeenCalledWith({
+      ...REQUEST,
+      studentId: "linus",
+      snapshotPurpose: "background-summary"
+    });
   });
 
   it("shows the empty state when there are no completed reports ready to publish", async () => {
@@ -410,6 +422,88 @@ it("reloads abandoned Graded summary reads when returning, without changing grad
   await screen.findByText("No comments or adjustments yet");
   expect(graceLoads).toBe(2);
   expect(bulkPublish).not.toHaveBeenCalled();
+});
+
+it("keeps ambiguous and locally unrecorded publications retryable without selecting successful students again", async () => {
+  const statuses: Record<string, GradingStatus> = {
+    ada: "complete",
+    grace: "complete",
+    linus: "complete"
+  };
+  const bulkPublish = vi
+    .fn()
+    .mockImplementationOnce(async () => {
+      statuses.ada = "published";
+      return {
+        status: "success",
+        results: [
+          {
+            studentId: "ada",
+            result: {
+              status: "success",
+              studentId: "ada",
+              warnings: [],
+              remoteWrite: "created_or_updated"
+            }
+          },
+          { studentId: "grace", result: { status: "report_publish_failed" } },
+          {
+            studentId: "linus",
+            result: {
+              status: "publication_state_record_failed",
+              studentId: "linus",
+              remoteReportPublished: true,
+              reportPath: "grading/report.html",
+              warnings: []
+            }
+          }
+        ]
+      };
+    })
+    .mockImplementationOnce(async () => {
+      statuses.grace = "published";
+      statuses.linus = "published";
+      return {
+        status: "success",
+        results: ["grace", "linus"].map((studentId) => ({
+          studentId,
+          result: {
+            status: "success",
+            studentId,
+            gradingStatus: "published",
+            remoteWrite: "unchanged",
+            warnings: []
+          }
+        }))
+      };
+    });
+  configure({ statuses, bulkPublish });
+  render(<GradingWorkspacePage request={REQUEST} />);
+  await openPublishReview();
+  fireEvent.click(screen.getByRole("button", { name: "Publish 3 reports" }));
+  await screen.findByRole("heading", { name: "Already published (1)" });
+  expect(
+    screen.getByRole("checkbox", { name: "Select grace to publish" }).closest("tr")
+  ).toHaveTextContent("Failed: The grading report could not be published safely.");
+  expect(
+    screen.getByRole("checkbox", { name: "Select linus to publish" }).closest("tr")
+  ).toHaveTextContent("Report published; Published status not recorded");
+  expect(screen.queryByRole("checkbox", { name: "Select ada to publish" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  await openPublishReview();
+  fireEvent.click(screen.getByRole("button", { name: "Publish 2 reports" }));
+  await screen.findByRole("heading", { name: "Already published (3)" });
+  expect(bulkPublish).toHaveBeenNthCalledWith(1, {
+    ...REQUEST,
+    studentIds: ["ada", "grace", "linus"],
+    runId: expect.any(String)
+  });
+  expect(bulkPublish).toHaveBeenNthCalledWith(2, {
+    ...REQUEST,
+    studentIds: ["grace", "linus"],
+    runId: expect.any(String)
+  });
+  expect(screen.getAllByText("Already up to date")).toHaveLength(2);
 });
 
 const sortedRoster = [

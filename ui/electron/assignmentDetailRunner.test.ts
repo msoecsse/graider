@@ -223,6 +223,18 @@ describe("assignmentDetailRunner", () => {
       createProcessResult({
         stdout: JSON.stringify({
           ...createAssignmentDetailJson(),
+          template: {
+            repository: "owner/template",
+            branch: "master",
+            status: "token_required",
+            repositoryStatus: "token_required",
+            branchStatus: "token_required"
+          },
+          grading: {
+            enabled: true,
+            workflowStatus: "token_required",
+            workflowDispatch: "token_required"
+          },
           diagnostics: [
             { code: "github_token_required", severity: "error", message: "Run gh auth login" },
             { code: "config_invalid", severity: "error", message: "Invalid config" }
@@ -255,6 +267,15 @@ describe("assignmentDetailRunner", () => {
       { code: "config_invalid", severity: "error", message: "Invalid config" }
     ]);
     expect(JSON.stringify(result.detail)).not.toContain("gh auth login");
+    expect(result.detail?.template).toMatchObject({
+      status: "not_checked",
+      repositoryStatus: "not_checked",
+      branchStatus: "not_checked"
+    });
+    expect(result.detail?.grading).toMatchObject({
+      workflowStatus: "not_checked",
+      workflowDispatch: "not_checked"
+    });
     expect(runner).toHaveBeenCalledOnce();
     expect(runner).toHaveBeenCalledWith(
       expect.objectContaining({ command: "graider", env: { PATH: "test-path" } })

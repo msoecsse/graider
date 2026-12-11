@@ -44,6 +44,13 @@ export const runProductionAssignmentTemplateSyncService = async (
     ProductionAssignmentTemplateSyncBridgeInput,
     "token" | "templateCloneUrl"
   > = {
+    ...(input.manifestPath === undefined ? {} : { manifestPath: input.manifestPath }),
+    ...(input.receiptStorageRoot === undefined
+      ? {}
+      : { receiptStorageRoot: input.receiptStorageRoot }),
+    ...(input.resolvedTemplateRepositoryId === undefined
+      ? {}
+      : { resolvedTemplateRepositoryId: input.resolvedTemplateRepositoryId }),
     manifest: input.manifest,
     ...(input.studentId === undefined ? {} : { studentId: input.studentId }),
     options: input.options,

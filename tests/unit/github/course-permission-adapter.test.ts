@@ -156,7 +156,7 @@ describe("v2 course repository permission transport", () => {
       "input.githubClient.addTeamPermission"
     );
     expect(readFileSync("ui/electron/githubOAuthNetwork.ts", "utf8")).toContain(
-      '["read:org", "repo"]'
+      '["read:org", "repo", "workflow"]'
     );
   });
 });

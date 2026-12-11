@@ -368,8 +368,9 @@ export const ReviewImportWorkflow = ({
                         </div>
                       ) : review.shaState === "administrative" ? (
                         <p>
-                          Local Git evidence verifies only Graider-managed workflow changes. The
-                          reviewable submission is unchanged; recovery approval is unnecessary.
+                          Local Git evidence verifies only Graider-managed workflow or
+                          Graider-generated report changes. The reviewable submission is unchanged;
+                          recovery approval is unnecessary.
                         </p>
                       ) : null}
                       <details open={recoveryReviews.has(index) ? true : undefined}>
@@ -443,7 +444,9 @@ export const ReviewImportWorkflow = ({
                               {!finding.eligibleToApply ? (
                                 <p>
                                   {finding.duplicate
-                                    ? "Already imported — preserved."
+                                    ? finding.duplicateSource === "persisted"
+                                      ? "Already imported — preserved."
+                                      : "Duplicate of earlier selected review — not yet imported."
                                     : "Blocked by validation; cannot apply."}
                                 </p>
                               ) : null}

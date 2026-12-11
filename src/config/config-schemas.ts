@@ -132,7 +132,7 @@ const courseConfigFields = {
 };
 
 const githubLoginSchema = z.string().refine((value) => isGithubUsername(value.toLowerCase()), {
-  message: "Invalid GitHub login."
+  error: "Invalid GitHub login."
 });
 
 const githubUserIdSchema = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
@@ -226,7 +226,7 @@ export const rawCourseConfigV2Schema = z
       ),
     {
       path: ["fallback_administrator", "github_user_id"],
-      message: "Fallback administrator must reference an existing faculty directory member."
+      error: "Fallback administrator must reference an existing faculty directory member."
     }
   );
 
@@ -302,7 +302,7 @@ export const rawTermConfigV2Schema = z
       })
       .refine((term) => term.status === "draft" || term.has_ever_been_active, {
         path: ["has_ever_been_active"],
-        message: "Active and Archived terms must retain activation history."
+        error: "Active and Archived terms must retain activation history."
       }),
     coordinators: facultyRoleHistorySchema("Coordinator"),
     sections: z

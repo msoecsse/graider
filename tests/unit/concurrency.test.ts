@@ -13,8 +13,8 @@ enum ConcurrencyTestNumber {
 
 describe("bounded concurrency helper", () => {
   it("preserves result ordering while limiting active tasks", async () => {
-    let activeTaskCount = ConcurrencyTestNumber.InitialCount;
-    let maxActiveTaskCount = ConcurrencyTestNumber.InitialCount;
+    let activeTaskCount: number = ConcurrencyTestNumber.InitialCount;
+    let maxActiveTaskCount: number = ConcurrencyTestNumber.InitialCount;
     const tasks = Array.from(
       { length: ConcurrencyTestNumber.TaskCount },
       (_, index) => async () => {

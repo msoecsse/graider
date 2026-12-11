@@ -1,4 +1,8 @@
-import { loadDashboardDisplay, saveDashboardDisplay } from "./dashboardDisplayCache";
+import {
+  createDashboardDisplayWriter,
+  loadDashboardDisplay,
+  saveDashboardDisplay
+} from "./dashboardDisplayCache";
 import { managedOperationalFixture } from "./managedOperationalFixtures";
 import { removeGitFixture, GIT_INTEGRATION_TIMEOUT_MS } from "./gitIntegrationFixtures";
 import { ManagedCourseMutationGuard } from "./managedCourseMutationGuard";
@@ -142,6 +146,44 @@ const setup = (cold = false, synchronize = false, identityLatencyMs = 0) => {
   };
 };
 describe("cache-first startup", () => {
+  it("persists the newer dashboard when an older course read finishes last", () => {
+    const { root } = setup();
+    const accountId = 42;
+    const writer = createDashboardDisplayWriter();
+    const older = writer(root, accountId, "folder");
+    const newer = writer(root, accountId, "folder");
+    const result = (applyState: string) => ({
+      courseFolderId: "folder",
+      courseFolderPath: "course-path",
+      status: "success" as const,
+      error: null,
+      refreshedAt: "2026-12-08T20:00:00Z",
+      dashboard: {
+        schemaVersion: 1 as const,
+        commandName: "dashboard" as const,
+        status: "success",
+        exitCode: 0,
+        summary: {},
+        diagnostics: [],
+        cards: [
+          {
+            courseSlug: "fixture101",
+            termSlug: "27s1",
+            assignments: [{ slug: "lab1", applyState }]
+          }
+        ]
+      }
+    });
+    newer([course], result("applied"));
+    older([course], result("not_applied"));
+    expect(loadDashboardDisplay(root, accountId, [course])[0].dashboard?.cards).toMatchObject([
+      { assignments: [{ applyState: "applied" }] }
+    ]);
+    writer(root, accountId, "folder")([course], result("partially_applied"));
+    expect(loadDashboardDisplay(root, accountId, [course])[0].dashboard?.cards).toMatchObject([
+      { assignments: [{ applyState: "partially_applied" }] }
+    ]);
+  });
   it("explicit Refresh re-verifies and synchronizes a current course without restarting", async () => {
     const f = setup(false, true);
     await f.session.restore();
@@ -440,6 +482,10 @@ it(
   async () => {
     const git = await managedOperationalFixture();
     const f = setup();
+    const pendingDirectory = path.join(git.root, "template-sync-receipts", "unfinished-assignment");
+    fs.mkdirSync(pendingDirectory, { recursive: true });
+    const pendingReceipt = path.join(pendingDirectory, "unfinished.receipt.json");
+    fs.writeFileSync(pendingReceipt, "invalid unfinished receipt: explicit template sync only\n");
     const list = vi.spyOn(git.reader, "list");
     const search = vi.spyOn(git.reader, "search");
     f.verifyCourse.mockImplementation(async () => {
@@ -496,6 +542,10 @@ it(
       expect(f.verifyCourse).toHaveBeenCalledOnce();
       expect(list).not.toHaveBeenCalled();
       expect(search).not.toHaveBeenCalled();
+      expect(fs.readFileSync(pendingReceipt, "utf8")).toBe(
+        "invalid unfinished receipt: explicit template sync only\n"
+      );
+      expect(fs.readdirSync(pendingDirectory)).toEqual(["unfinished.receipt.json"]);
       f.finish();
     } finally {
       f.session.shutdown();

@@ -429,6 +429,32 @@ const buildActiveStudentOperations = async (
         ];
       }
 
+      const tracked = manifestRecord.repository;
+      if (
+        existingRepository.owner.toLowerCase() !==
+          config.course.github.organization.toLowerCase() ||
+        existingRepository.owner.toLowerCase() !== tracked.owner.toLowerCase() ||
+        existingRepository.name.toLowerCase() !== tracked.name.toLowerCase() ||
+        existingRepository.fullName.toLowerCase() !== tracked.fullName.toLowerCase() ||
+        (tracked.id !== undefined && existingRepository.id !== tracked.id)
+      )
+        return [
+          createOperation(student, creationOperationType, "blocked", {
+            repositoryName: tracked.name,
+            errors: [
+              createConfigDiagnostic(
+                DiagnosticCode.ManifestTrackedRepositoryIdentityMismatch,
+                "The repository identity no longer matches the recorded Apply target. No setup changes were made; review the tracked repository before retrying.",
+                {
+                  repositoryName: tracked.name,
+                  expectedRepositoryId: tracked.id,
+                  observedRepositoryId: existingRepository.id
+                }
+              )
+            ]
+          })
+        ];
+
       return buildTrackedRepositoryOperations(config, student, manifestRecord.repository.name);
     } catch (error: unknown) {
       return [

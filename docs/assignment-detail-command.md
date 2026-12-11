@@ -214,6 +214,19 @@ assignment_detail_github_request_failed
 Diagnostics must not include tokens, authorization headers, raw environments,
 artifact contents, or raw stack traces.
 
+`applyState.savedDiagnostics` is optional and contains deduplicated saved Apply
+errors from the validated manifest's current diagnostic checkpoints (including
+repository/target errors). Historical operation-history entries are excluded.
+These describe last recorded failed operations awaiting re-verification, not
+current remote failures or a new GitHub check. Missing/invalid/unsafe manifests
+return no saved diagnostics and retain `not_applied`/`unknown` semantics.
+Each entry reuses the diagnostic type with a fixed message and remediation;
+context allows only the supported Apply operation, safe repository/student/account/
+section identifiers and a recorded numeric HTTP `statusCode`. Known catalog codes
+are retained; unknown codes use `github_api_error`. Raw provider messages, URLs,
+headers, arbitrary context and timestamps are excluded. Saved evidence does not
+affect top-level readiness diagnostics, exit status or action authorization.
+
 ## UI Usage
 
 The Electron UI should use this command as the backend source for the future

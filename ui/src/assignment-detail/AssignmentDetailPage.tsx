@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactElement } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import type {
   AssignmentGradingLifecycleResult,
   AssignmentTemplateSyncAvailability,
@@ -11,6 +11,7 @@ import type {
   StudentRepositoryAccessPageResult,
   TemplateWorkflowResult,
   TemplateWorkflowSavePreview,
+  TemplateWorkflowSaveRequest,
   TemplateWorkflowSaveResult,
   TemplateManagedWorkflowReplacementResult
 } from "../../electron/ipc";
@@ -63,6 +64,7 @@ import type {
 import {
   collectNeedsAttentionItems,
   deriveAssignmentReadiness,
+  hasSkippedRemoteReadiness,
   formatNullableValue,
   groupDiagnostics,
   hasTokenRequiredReadiness
@@ -419,7 +421,14 @@ export const AssignmentDetailPage = ({
   const [workflowResult, setWorkflowResult] = useState<TemplateWorkflowResult | null>(null);
   const [isLoadingWorkflow, setIsLoadingWorkflow] = useState(false);
   const [workflowDraft, setWorkflowDraft] = useState("");
-  const [workflowPreview, setWorkflowPreview] = useState<TemplateWorkflowSavePreview | null>(null);
+  const [workflowPreviewState, setWorkflowPreview] = useState<{
+    readonly identity: string;
+    readonly request: TemplateWorkflowSaveRequest;
+    readonly result: TemplateWorkflowSavePreview;
+  } | null>(null);
+  const workflowPreviewGenerationRef = useRef(0);
+  const workflowLoadGenerationRef = useRef(0);
+  const workflowContextGenerationRef = useRef(0);
   const [workflowSaveResult, setWorkflowSaveResult] = useState<TemplateWorkflowSaveResult | null>(
     null
   );
@@ -451,15 +460,20 @@ export const AssignmentDetailPage = ({
   const [isTemplateSyncModalOpen, setIsTemplateSyncModalOpen] = useState(false);
   const [templateSyncTarget, setTemplateSyncTarget] =
     useState<AssignmentTemplateSyncAvailability | null>(null);
-  const [isExecutingTemplateSync, setIsExecutingTemplateSync] = useState(false);
+  const [templateSyncExecutionGeneration, setTemplateSyncExecutionGeneration] = useState<
+    number | null
+  >(null);
   const [templateSyncProgress, setTemplateSyncProgress] =
     useState<AssignmentTemplateSyncProgress | null>(null);
   const [templateSyncResult, setTemplateSyncResult] =
     useState<AssignmentTemplateSyncExecutionResult | null>(null);
   const [templateSyncError, setTemplateSyncError] = useState<string | null>(null);
   const templateSyncExecutionRef = useRef(false);
-  const templateSyncProgressActiveRef = useRef(false);
+  const templateSyncProgressGenerationRef = useRef<number | null>(null);
   const detailLoadGenerationRef = useRef(0);
+  const isTemplateSyncPending = templateSyncExecutionGeneration !== null;
+  const isExecutingTemplateSync =
+    isTemplateSyncPending && templateSyncExecutionGeneration === detailLoadGenerationRef.current;
   const gradeStatusLoadGenerationRef = useRef(0);
   const gradeStatusCacheRef = useRef(new Map<string, GradeStatusLoadResult>());
   const gradingLifecycleLoadGenerationRef = useRef(0);
@@ -489,6 +503,40 @@ export const AssignmentDetailPage = ({
           ),
     [gradeStatusLoadResult, selection]
   );
+
+  const workflowContextKey = JSON.stringify([
+    selection.courseFolderId,
+    selection.courseFolderPath,
+    selection.assignmentFile,
+    selection.termSlug,
+    selection.assignmentSlug,
+    detail?.assignment.slug,
+    detail?.template.repository,
+    detail?.template.branch,
+    detail?.grading.workflow,
+    detail?.grading.enabled
+  ]);
+  const workflowSaveIdentity = JSON.stringify([
+    workflowContextKey,
+    workflowDraft,
+    workflowResult?.sha,
+    workflowResult?.status
+  ]);
+  const workflowPreview =
+    workflowPreviewState?.identity === workflowSaveIdentity ? workflowPreviewState.result : null;
+
+  useLayoutEffect(() => {
+    setWorkflowResult(null);
+    setWorkflowDraft("");
+    setWorkflowPreview(null);
+    setWorkflowSaveResult(null);
+    setIsLoadingWorkflow(false);
+    return () => {
+      workflowPreviewGenerationRef.current += 1;
+      workflowLoadGenerationRef.current += 1;
+      workflowContextGenerationRef.current += 1;
+    };
+  }, [workflowContextKey]);
 
   const loadDetail = async (): Promise<void> => {
     const generation = detailLoadGenerationRef.current + 1;
@@ -676,9 +724,10 @@ export const AssignmentDetailPage = ({
   const executeTemplateSync = async (confirmed: boolean): Promise<void> => {
     if (!confirmed || templateSyncExecutionRef.current) return;
 
+    const generation = detailLoadGenerationRef.current;
     templateSyncExecutionRef.current = true;
-    templateSyncProgressActiveRef.current = true;
-    setIsExecutingTemplateSync(true);
+    templateSyncProgressGenerationRef.current = generation;
+    setTemplateSyncExecutionGeneration(generation);
     setTemplateSyncProgress(null);
     setTemplateSyncError(null);
     try {
@@ -691,17 +740,20 @@ export const AssignmentDetailPage = ({
           : { studentId: templateSyncTarget.selectedRepository.studentId }),
         confirmed: true
       });
+      if (detailLoadGenerationRef.current !== generation) return;
       setTemplateSyncResult(result);
       setIsTemplateSyncModalOpen(false);
+      showToast("Student repositories updated.");
     } catch {
+      if (detailLoadGenerationRef.current !== generation) return;
       setTemplateSyncError(
         "Unable to update student repositories. Check GitHub access and try again."
       );
       throw new Error("Unable to update student repositories. Check GitHub access and try again.");
     } finally {
       templateSyncExecutionRef.current = false;
-      templateSyncProgressActiveRef.current = false;
-      setIsExecutingTemplateSync(false);
+      templateSyncProgressGenerationRef.current = null;
+      setTemplateSyncExecutionGeneration(null);
       setTemplateSyncProgress(null);
     }
   };
@@ -745,34 +797,42 @@ export const AssignmentDetailPage = ({
     }
   };
 
-  const loadTemplateWorkflow = async (): Promise<void> => {
-    if (detail === null || window.graiderUI.getTemplateWorkflow === undefined) return;
-    setIsLoadingWorkflow(true);
-    try {
-      const result = await window.graiderUI.getTemplateWorkflow({
-        courseFolderId: selection.courseFolderId,
-        courseFolderPath: selection.courseFolderPath,
-        templateRepository: detail.template.repository,
-        templateBranch: detail.template.branch,
-        workflowPath: detail.grading.workflow,
-        gradingEnabled: detail.grading.enabled
-      });
-      setWorkflowResult(result);
-      setWorkflowDraft(result.content ?? "");
+  const loadTemplateWorkflow = async (preserveDraft = false): Promise<void> => {
+    if (detail !== null && window.graiderUI.getTemplateWorkflow !== undefined) {
+      const generation = ++workflowLoadGenerationRef.current;
+      workflowPreviewGenerationRef.current += 1;
       setWorkflowPreview(null);
-      setWorkflowSaveResult(null);
-    } catch {
-      setWorkflowResult({
-        status: "error",
-        repository: detail.template.repository,
-        branch: detail.template.branch,
-        path: detail.grading.workflow ?? ".github/workflows/grade.yml",
-        content: null,
-        sha: null,
-        diagnostics: [{ message: "Unable to fetch the grade workflow." }]
-      });
-    } finally {
-      setIsLoadingWorkflow(false);
+      setIsLoadingWorkflow(true);
+      try {
+        const result = await window.graiderUI.getTemplateWorkflow({
+          courseFolderId: selection.courseFolderId,
+          courseFolderPath: selection.courseFolderPath,
+          templateRepository: detail.template.repository,
+          templateBranch: detail.template.branch,
+          workflowPath: detail.grading.workflow,
+          gradingEnabled: detail.grading.enabled
+        });
+        if (workflowLoadGenerationRef.current === generation) {
+          setWorkflowResult(result);
+          if (!preserveDraft) setWorkflowDraft(result.content ?? "");
+          setWorkflowPreview(null);
+          setWorkflowSaveResult(null);
+        }
+      } catch {
+        if (workflowLoadGenerationRef.current === generation) {
+          setWorkflowResult({
+            status: "error",
+            repository: detail.template.repository,
+            branch: detail.template.branch,
+            path: detail.grading.workflow ?? ".github/workflows/grade.yml",
+            content: null,
+            sha: null,
+            diagnostics: [{ message: "Unable to fetch the grade workflow." }]
+          });
+        }
+      } finally {
+        if (workflowLoadGenerationRef.current === generation) setIsLoadingWorkflow(false);
+      }
     }
   };
 
@@ -793,32 +853,78 @@ export const AssignmentDetailPage = ({
         };
   const previewWorkflowSave = async (): Promise<void> => {
     const request = createWorkflowSaveRequest();
-    if (request === null || window.graiderUI.previewTemplateWorkflowSave === undefined) return;
-    setWorkflowPreview(await window.graiderUI.previewTemplateWorkflowSave(request));
-    setWorkflowSaveResult(null);
+    if (
+      request !== null &&
+      window.graiderUI.previewTemplateWorkflowSave !== undefined &&
+      !isLoadingWorkflow &&
+      !isPushingWorkflow
+    ) {
+      const generation = ++workflowPreviewGenerationRef.current;
+      const identity = workflowSaveIdentity;
+      setWorkflowPreview(null);
+      setWorkflowSaveResult(null);
+      try {
+        const result = await window.graiderUI.previewTemplateWorkflowSave(request);
+        if (workflowPreviewGenerationRef.current === generation) {
+          setWorkflowPreview({ identity, request, result });
+        }
+      } catch {
+        if (workflowPreviewGenerationRef.current === generation) {
+          setWorkflowPreview({
+            identity,
+            request,
+            result: {
+              status: "error",
+              operation: null,
+              repository: request.templateRepository,
+              branch: request.templateBranch,
+              path: request.workflowPath ?? ".github/workflows/grade.yml",
+              commitMessage: null,
+              diagnostics: [{ message: "Unable to preview the grade workflow save." }]
+            }
+          });
+        }
+      }
+    }
   };
   const pushWorkflow = async (): Promise<void> => {
-    const request = createWorkflowSaveRequest();
     if (
-      request === null ||
-      workflowPreview?.status !== "ready" ||
-      window.graiderUI.saveTemplateWorkflow === undefined
-    )
-      return;
-    setIsPushingWorkflow(true);
-    try {
-      const result = await window.graiderUI.saveTemplateWorkflow({ ...request, confirmed: true });
-      setWorkflowSaveResult(result);
-      if (result.status === "success") {
-        setWorkflowResult((current) =>
-          current === null
-            ? current
-            : { ...current, content: workflowDraft, sha: result.commitSha ?? current.sha }
-        );
-        setWorkflowPreview(null);
+      workflowPreviewState !== null &&
+      workflowPreviewState.identity === workflowSaveIdentity &&
+      workflowPreview?.status === "ready" &&
+      !isLoadingWorkflow &&
+      !isPushingWorkflow &&
+      window.graiderUI.saveTemplateWorkflow !== undefined
+    ) {
+      // Confirmation sends the captured preview request, never a newly assembled draft.
+      const request = workflowPreviewState.request;
+      const generation = workflowContextGenerationRef.current;
+      workflowPreviewGenerationRef.current += 1;
+      setIsPushingWorkflow(true);
+      setWorkflowSaveResult(null);
+      try {
+        const result = await window.graiderUI.saveTemplateWorkflow({ ...request, confirmed: true });
+        if (workflowContextGenerationRef.current === generation) {
+          setWorkflowPreview(null);
+          // A commit SHA cannot serve as the file blob SHA for the next conditional write.
+          // Refresh the remote baseline without discarding the editor's draft.
+          if (result.status === "success") await loadTemplateWorkflow(true);
+          if (workflowContextGenerationRef.current === generation) setWorkflowSaveResult(result);
+        }
+      } catch {
+        if (workflowContextGenerationRef.current === generation) {
+          setWorkflowPreview(null);
+          setWorkflowSaveResult({
+            ...workflowPreview,
+            status: "error",
+            diagnostics: [{ message: "Unable to push the grade workflow." }],
+            commitSha: null,
+            commitUrl: null
+          });
+        }
+      } finally {
+        setIsPushingWorkflow(false);
       }
-    } finally {
-      setIsPushingWorkflow(false);
     }
   };
 
@@ -866,19 +972,28 @@ export const AssignmentDetailPage = ({
           ? {}
           : { previewFingerprint: managedWorkflowReplacement.preview.contentFingerprint })
       });
-      if (result.status === "success" && "result" in result) {
+      const workflowStatus =
+        result.status === "success" && "result" in result ? result.result.workflow.status : null;
+      if (
+        workflowStatus !== null &&
+        [
+          "created",
+          "replaced_managed",
+          "replaced_unmanaged",
+          "replaced_unsupported",
+          "already_current"
+        ].includes(workflowStatus)
+      ) {
         setManagedWorkflowReplacement(undefined);
         showToast(
-          result.result.workflow.status === "already_current"
+          workflowStatus === "already_current"
             ? "Graider workflow is already current."
             : "Graider workflow installed in the template repository."
         );
         await loadTemplateWorkflow();
       } else
-        showToast(
-          result.status === "success" &&
-            "result" in result &&
-            result.result.workflow.status === "stale"
+        throw new Error(
+          workflowStatus === "stale"
             ? "The template workflow changed after preview. Review it again before replacing it."
             : "Unable to replace the template workflow safely."
         );
@@ -1227,11 +1342,12 @@ export const AssignmentDetailPage = ({
 
   useEffect(() => {
     const unsubscribe = window.graiderUI.onAssignmentTemplateSyncProgress((progress) => {
-      if (templateSyncProgressActiveRef.current) setTemplateSyncProgress(progress);
+      if (templateSyncProgressGenerationRef.current === detailLoadGenerationRef.current)
+        setTemplateSyncProgress(progress);
     });
 
     return () => {
-      templateSyncProgressActiveRef.current = false;
+      templateSyncProgressGenerationRef.current = null;
       unsubscribe();
     };
   }, []);
@@ -1240,6 +1356,7 @@ export const AssignmentDetailPage = ({
   const commandErrorMessage = getCommandErrorMessage(loadResult);
   const gradeStatusCommandErrorMessage = getGradeStatusCommandErrorMessage(gradeStatusLoadResult);
   const showTokenGuidance = detail !== null && hasTokenRequiredReadiness(detail);
+  const remoteReadinessSkipped = detail !== null && hasSkippedRemoteReadiness(detail);
   const needsAttentionItems = detail === null ? [] : collectNeedsAttentionItems(detail);
   const canGenerateFacultyReport = hasFacultyReportContext(selection);
   const isSingleTemplateSync = templateSyncTarget?.selectedRepository !== undefined;
@@ -1260,8 +1377,9 @@ export const AssignmentDetailPage = ({
   // same way — see hasNonTokenAttention above) so the primary action features
   // the first non-token blocker when one exists.
   const blockerItem =
-    needsAttentionItems.find((item) => item.id !== "github-token-required") ??
-    needsAttentionItems[0];
+    needsAttentionItems.find(
+      (item) => !["github-token-required", "remote-readiness-not-checked"].includes(item.id)
+    ) ?? needsAttentionItems[0];
   const primaryHeaderAction: PageHeaderAction | undefined =
     detail === null
       ? undefined
@@ -1379,7 +1497,7 @@ export const AssignmentDetailPage = ({
                 disabled:
                   repositoryPull.isPulling ||
                   isDownloadingRepositories ||
-                  isExecutingTemplateSync ||
+                  isTemplateSyncPending ||
                   window.graiderUI.pullLatestAssignmentStudentChanges === undefined ||
                   selection.termSlug === null ||
                   selection.assignmentSlug === null,
@@ -1494,7 +1612,7 @@ export const AssignmentDetailPage = ({
                     : "Update Student Repositories",
                   disabled:
                     isPreparingTemplateSync ||
-                    isExecutingTemplateSync ||
+                    isTemplateSyncPending ||
                     repositoryPull.isPulling ||
                     templateSyncAvailability?.available !== true ||
                     templateSyncAvailability.repositoryCount === 0,
@@ -1593,7 +1711,7 @@ export const AssignmentDetailPage = ({
             ? title
             : templateSyncTarget.selectedRepository.studentId
         }
-        confirmDisabled={isExecutingTemplateSync}
+        confirmDisabled={isTemplateSyncPending}
         confirmLabel={
           templateSyncTarget?.selectedRepository === undefined
             ? "Update repositories"
@@ -1601,10 +1719,7 @@ export const AssignmentDetailPage = ({
         }
         successMessage="Student repositories updated."
         onConfirm={executeTemplateSync}
-        onSuccess={(successMessage) => {
-          setIsTemplateSyncModalOpen(false);
-          showToast(successMessage);
-        }}
+        onSuccess={() => undefined}
         onCancel={() => {
           if (!isExecutingTemplateSync) setIsTemplateSyncModalOpen(false);
         }}
@@ -1688,13 +1803,27 @@ export const AssignmentDetailPage = ({
           </section>
         )}
 
-        {showTokenGuidance ? (
+        {remoteReadinessSkipped ? (
+          <section className="detail-guidance" aria-label="Local readiness guidance">
+            <h2>Remote readiness checks not run.</h2>
+            <p>
+              This local view skips optional template and workflow checks. Preview Apply checks
+              current GitHub readiness before any changes are confirmed. Local grading uses your
+              verified Graider session.
+            </p>
+          </section>
+        ) : showTokenGuidance ? (
           <section className="detail-guidance" aria-label="GitHub token guidance">
             <h2>Remote readiness checks unavailable.</h2>
             <p>
               Optional template and workflow checks were not completed. Local grading uses your
               verified Graider session.
             </p>
+            <p>
+              Open Faculty settings to check your GitHub account and update GitHub authorization if
+              permissions are missing. Then preview Apply again to verify remote readiness.
+            </p>
+            <a href="#/?facultySettings=1">Open Faculty settings</a>
           </section>
         ) : null}
 
@@ -1715,6 +1844,19 @@ export const AssignmentDetailPage = ({
                   {badge}
                 </span>
               ))}
+              {detail.applyState.status === "partially_applied" ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    revealExistingSection(
+                      "assignment-diagnostics-title",
+                      CONFIGURATION_AND_TOOLS_ID
+                    )
+                  }
+                >
+                  Review saved Apply failures
+                </button>
+              ) : null}
             </div>
 
             <div className="assignment-detail-grid">
@@ -1768,6 +1910,7 @@ export const AssignmentDetailPage = ({
                       void previewManagedWorkflowReplacement();
                     }}
                     onDraftChange={(value) => {
+                      workflowPreviewGenerationRef.current += 1;
                       setWorkflowDraft(value);
                       setWorkflowPreview(null);
                       setWorkflowSaveResult(null);
@@ -1813,6 +1956,12 @@ export const AssignmentDetailPage = ({
                         : `: ${workflowSaveResult.commitSha}`}
                     </p>
                   ) : null}
+                  {workflowSaveResult !== null && workflowSaveResult.status !== "success" ? (
+                    <p className="error-message" role="alert">
+                      {workflowSaveResult.diagnostics.map((item) => item.message).join(" ") ||
+                        "The grade workflow was not pushed. Preview the save again before retrying."}
+                    </p>
+                  ) : null}
                   <StudentReportsPanel detail={detail} />
                   {groupConfig === null ? null : (
                     <GroupRepositoryModePanel
@@ -1840,7 +1989,10 @@ export const AssignmentDetailPage = ({
                       }}
                     />
                   )}
-                  <DiagnosticsPanel diagnostics={detail.diagnostics} />
+                  <DiagnosticsPanel
+                    diagnostics={detail.diagnostics}
+                    applyState={detail.applyState}
+                  />
                 </details>
               </div>
               <aside className="assignment-detail__sidebar">
@@ -1868,7 +2020,7 @@ export const AssignmentDetailPage = ({
                 templateSyncLifecycleEligible && groupConfig?.repositoryMode === "individual"
               }
               isTemplateSyncPending={
-                isPreparingTemplateSync || isExecutingTemplateSync || repositoryPull.isPulling
+                isPreparingTemplateSync || isTemplateSyncPending || repositoryPull.isPulling
               }
               onUpdateRepository={(studentId) => {
                 void prepareSingleRepositoryTemplateSync(studentId);

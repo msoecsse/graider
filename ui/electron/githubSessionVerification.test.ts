@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
 import { createGithubOAuthNetwork } from "./githubOAuthNetwork.js";
+import { GithubOAuthError } from "./githubOAuthCallback.js";
 import { GithubOAuthSession, type ManagedOperationInput } from "./githubOAuthSession.js";
 import { createGithubClientProvider, type GitHubClient } from "./githubClientProvider.js";
 import { createRemoteRepositoryReader } from "./githubRemoteRepositories.js";
@@ -66,16 +67,18 @@ const fixture = () => {
     save: vi.fn(async () => {}),
     delete: vi.fn(async () => {})
   };
+  const openBrowser = vi.fn(async (_url: string) => {});
+  const callback = vi.fn(async () => ({
+    redirectUri: "http://127.0.0.1:1234/callback",
+    code: Promise.resolve("code"),
+    cancel: () => {}
+  }));
   const session = new GithubOAuthSession({
     network,
     store,
     secret: () => "fake_secret",
-    openBrowser: async () => {},
-    callback: async () => ({
-      redirectUri: "http://127.0.0.1:1234/callback",
-      code: Promise.resolve("code"),
-      cancel: () => {}
-    }),
+    openBrowser,
+    callback,
     discoverCourses: async (_token, userId) => ({
       status: "ready",
       userId,
@@ -113,6 +116,8 @@ const fixture = () => {
     );
   return {
     account,
+    openBrowser,
+    callback,
     memberships,
     network,
     store,
@@ -123,6 +128,245 @@ const fixture = () => {
     reader: (signal: AbortSignal) => createRemoteRepositoryReader(TOKEN, signal, provideClient)
   };
 };
+
+describe("workflow OAuth permission diagnosis and upgrade", () => {
+  const SUCCESS = 200;
+  const FORBIDDEN = 403;
+  const UNAVAILABLE = 503;
+  const WITH_WORKFLOW = "read:org, repo, workflow";
+  const confirmThroughRejectedRead = async (f: ReturnType<typeof fixture>) => {
+    await expect(
+      f.session.withAuthenticatedAccount((input) => f.reader(input.signal).resolve("org", "course"))
+    ).rejects.toThrow();
+  };
+
+  it.each(["read:org, repo", "read:org"])(
+    "restricts workflow evidence after current credential confirmation: %s",
+    async (scopes) => {
+      const f = fixture();
+      f.account.mockResolvedValueOnce({
+        status: SUCCESS,
+        headers: { "x-oauth-scopes": WITH_WORKFLOW },
+        data: IDENTITY
+      });
+      await f.session.restore();
+      await f.settled();
+      expect(f.session.getState().message).toBeNull();
+      f.account.mockResolvedValueOnce({
+        status: SUCCESS,
+        headers: { "x-oauth-scopes": scopes },
+        data: IDENTITY
+      });
+      await confirmThroughRejectedRead(f);
+      expect(f.session.getState()).toMatchObject({
+        status: "signed_in",
+        identity: IDENTITY,
+        repositoryPermission: scopes.includes("repo") ? "available" : "required"
+      });
+      expect(f.session.getState().message).toContain("workflow permission is missing");
+      expect(f.store.delete).not.toHaveBeenCalled();
+      expect(f.store.save).not.toHaveBeenCalled();
+      expect(f.account).toHaveBeenCalledTimes(2);
+      if (scopes.includes("repo"))
+        await f.session.withAuthenticatedAccount(async (input) => {
+          expect(
+            await f.provideClient(input.token).getOrganizationScopeResponse?.(input.signal)
+          ).toMatchObject({ headers: { "x-oauth-scopes": "read:org,repo" } });
+        });
+      else await expect(f.session.withAuthenticatedAccount(async () => {})).rejects.toThrow();
+      f.session.shutdown();
+    }
+  );
+
+  it("does not expand workflow evidence through exceptional confirmation", async () => {
+    const f = fixture();
+    await f.session.restore();
+    await f.settled();
+    f.account.mockResolvedValueOnce({
+      status: SUCCESS,
+      headers: { "x-oauth-scopes": WITH_WORKFLOW },
+      data: IDENTITY
+    });
+    await confirmThroughRejectedRead(f);
+    expect(f.session.getState().message).toContain("workflow permission is missing");
+    await f.session.withAuthenticatedAccount(async (input) => {
+      expect(
+        await f.provideClient(input.token).getOrganizationScopeResponse?.(input.signal)
+      ).toMatchObject({ headers: { "x-oauth-scopes": "read:org,repo" } });
+    });
+    f.session.shutdown();
+  });
+
+  it.each(["replacement credential", "replacement account", "sign-out"])(
+    "ignores late workflow scope restrictions after %s",
+    async (change) => {
+      const f = fixture();
+      f.account.mockResolvedValueOnce({
+        status: SUCCESS,
+        headers: { "x-oauth-scopes": WITH_WORKFLOW },
+        data: IDENTITY
+      });
+      await f.session.restore();
+      await f.settled();
+      let finish!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+      f.account.mockImplementationOnce(async () => {
+        await pending;
+        return {
+          status: SUCCESS,
+          headers: { "x-oauth-scopes": "read:org, repo" },
+          data: IDENTITY
+        };
+      });
+      const read = confirmThroughRejectedRead(f);
+      await vi.waitFor(() => {
+        expect(f.account).toHaveBeenCalledTimes(2);
+      });
+      const replacementIdentity = { ...IDENTITY, login: "replacement" };
+      if (change === "sign-out") await f.session.signOut();
+      else {
+        const replacementToken = "fake_replacement_token";
+        vi.spyOn(f.network, "exchange").mockResolvedValueOnce(replacementToken);
+        f.account.mockResolvedValueOnce({
+          status: SUCCESS,
+          headers: { "x-oauth-scopes": WITH_WORKFLOW },
+          data: change === "replacement account" ? replacementIdentity : IDENTITY
+        });
+        await f.session.signIn(true);
+        await f.settled();
+        expect(f.store.save).toHaveBeenLastCalledWith(replacementToken);
+      }
+      finish();
+      await read;
+      expect(f.session.getState()).toMatchObject({
+        status: change === "sign-out" ? "signed_out" : "signed_in",
+        identity:
+          change === "sign-out"
+            ? null
+            : change === "replacement account"
+              ? replacementIdentity
+              : IDENTITY,
+        message: null
+      });
+      expect(f.store.delete).toHaveBeenCalledTimes(change === "sign-out" ? 1 : 0);
+      f.session.shutdown();
+    }
+  );
+
+  it.each([
+    [SUCCESS, {}],
+    [FORBIDDEN, { "x-oauth-scopes": WITH_WORKFLOW }],
+    [UNAVAILABLE, { "x-oauth-scopes": WITH_WORKFLOW }]
+  ])(
+    "does not infer new workflow evidence from an unverified response: %s",
+    async (status, headers) => {
+      const f = fixture();
+      await f.session.restore();
+      await f.settled();
+      f.account.mockResolvedValueOnce({ status, headers, data: IDENTITY });
+      await confirmThroughRejectedRead(f);
+      expect(f.session.getState()).toMatchObject({
+        status: "signed_in",
+        identity: IDENTITY
+      });
+      expect(f.session.getState().message).toContain("workflow permission is missing");
+      expect(f.store.delete).not.toHaveBeenCalled();
+      expect(f.store.save).not.toHaveBeenCalled();
+      f.session.shutdown();
+    }
+  );
+
+  it.each(["sign-in", "restore"])(
+    "diagnoses an existing repo/read:org grant on %s without exposing or deleting credentials",
+    async (mode) => {
+      const f = fixture();
+      if (mode === "restore") await f.session.restore();
+      else await f.session.signIn();
+      await f.settled();
+      const state = f.session.getState();
+      expect(state).toMatchObject({
+        status: "signed_in",
+        identity: IDENTITY,
+        repositoryPermission: "available",
+        organizationPermission: "available",
+        message: expect.stringContaining("workflow permission is missing")
+      });
+      expect(state.message).toContain("Update GitHub authorization");
+      expect(JSON.stringify(state)).not.toContain(TOKEN);
+      expect(f.store.delete).not.toHaveBeenCalled();
+      if (mode === "restore") expect(f.store.save).not.toHaveBeenCalled();
+      f.session.shutdown();
+    }
+  );
+
+  it("requests workflow access again and clears the diagnosis only after verifying the new grant, including restart", async () => {
+    const f = fixture();
+    await f.session.restore();
+    await f.settled();
+    expect(f.session.getState().message).toContain("workflow permission is missing");
+    f.account.mockResolvedValue({
+      status: 200,
+      headers: { "x-oauth-scopes": "read:org, repo, workflow" },
+      data: IDENTITY
+    });
+    await f.session.signIn();
+    await f.settled();
+    const url = new URL(f.openBrowser.mock.calls[0][0]);
+    expect(url.searchParams.get("scope")?.split(" ")).toEqual(["read:org", "repo", "workflow"]);
+    expect(f.store.save).toHaveBeenCalledWith(TOKEN);
+    expect(f.session.getState().message).toBeNull();
+    f.session.shutdown();
+
+    const restarted = fixture();
+    restarted.account.mockResolvedValue({
+      status: 200,
+      headers: { "x-oauth-scopes": "read:org, repo, workflow" },
+      data: IDENTITY
+    });
+    await restarted.session.restore();
+    await restarted.settled();
+    expect(restarted.session.getState()).toMatchObject({ status: "signed_in", message: null });
+    restarted.session.shutdown();
+  });
+
+  it.each(["denied", "canceled"])(
+    "retains the saved session and workflow diagnosis after an upgrade is %s",
+    async (error) => {
+      const f = fixture();
+      await f.session.restore();
+      await f.settled();
+      f.callback.mockRejectedValueOnce(
+        new GithubOAuthError(error, "Authorization canceled or denied.")
+      );
+      await f.session.signIn();
+      await f.settled();
+      expect(f.session.getState()).toMatchObject({
+        status: "signed_in",
+        identity: IDENTITY,
+        message: expect.stringContaining("workflow permission is missing")
+      });
+      expect(JSON.stringify(f.session.getState())).not.toContain(TOKEN);
+      expect(f.session.getState().message).toContain("Authorization canceled or denied.");
+      expect(f.store.delete).not.toHaveBeenCalled();
+      expect(f.store.save).not.toHaveBeenCalled();
+      f.session.shutdown();
+    }
+  );
+
+  it("keeps the diagnosis if reauthorization still returns a grant without workflow", async () => {
+    const f = fixture();
+    await f.session.restore();
+    await f.settled();
+    await f.session.signIn();
+    await f.settled();
+    expect(new URL(f.openBrowser.mock.calls[0][0]).searchParams.get("scope")).toContain("workflow");
+    expect(f.session.getState().message).toContain("workflow permission is missing");
+    expect(f.store.delete).not.toHaveBeenCalled();
+    f.session.shutdown();
+  });
+});
 
 describe("single account verification and reusable session", () => {
   it.each(["sign-in", "restore"])(
@@ -206,6 +450,7 @@ it("reports missing OAuth evidence and retains the saved credential without auth
     message: expect.stringContaining("scope evidence")
   });
   expect(f.account).toHaveBeenCalledTimes(1);
+  expect(f.session.getState().message).not.toContain("workflow permission is missing");
   expect(f.store.delete).not.toHaveBeenCalled();
   await expect(f.session.withAuthenticatedAccount(async () => {})).rejects.toThrow();
 });

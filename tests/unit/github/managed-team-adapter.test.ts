@@ -142,7 +142,7 @@ describe("managed team numeric transport", () => {
       );
     }
     expect(readFileSync("ui/electron/githubOAuthNetwork.ts", "utf8")).toContain(
-      '["read:org", "repo"]'
+      '["read:org", "repo", "workflow"]'
     );
   });
 });

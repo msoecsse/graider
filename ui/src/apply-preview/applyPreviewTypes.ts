@@ -21,6 +21,7 @@ export interface ApplyPreviewPageProps {
   readonly selection: AssignmentDetailSelection;
   readonly assignmentDetail: NormalizedAssignmentDetail | null;
   readonly onRefreshAssignmentDetail?: () => void;
+  readonly onApplied?: () => void;
 }
 
 export interface ApplyPreviewAssignment {

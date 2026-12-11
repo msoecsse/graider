@@ -28,8 +28,15 @@ export interface VerifiedLocalCourseReadContext extends Omit<
   readonly cachedCommit: string;
   readonly cachedLegacyMetadata?: true;
   /** Main-owned runtime evidence, independent of the cached metadata source. Never a write capability. */
-  readonly readAssignmentApplyState?: () => Promise<
-    "not_applied" | "applied" | "partially_applied" | "unknown"
+  readonly readAssignmentApplySummary?: (
+    assignmentFile?: string
+  ) => Promise<
+    ReturnType<
+      typeof import("../dist-electron/remoteCourseMetadataBackend.cjs").readAssignmentApplySummary
+    >
+  >;
+  readonly readAssignmentRepositoryMappings?: () => Promise<
+    import("./assignmentRepositoryMappingsRunner.js").AssignmentRepositoryMappings
   >;
   readonly revalidate?: never;
 }

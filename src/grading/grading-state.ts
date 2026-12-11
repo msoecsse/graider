@@ -1,5 +1,6 @@
 import { courseRuntimePath } from "../core/course-runtime-paths.js";
 import fs from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
 import { legacyCourseWriteIncompatible } from "../config/legacy-course-compatibility.js";
 import path from "node:path";
 import { z } from "zod";
@@ -33,7 +34,7 @@ const relativeSourceFileSchema = z
   .trim()
   .min(1)
   .refine((file) => !path.isAbsolute(file) && !path.win32.isAbsolute(file), {
-    message: "Source file must be a relative path."
+    error: "Source file must be a relative path."
   });
 const editorCursorSchema = z
   .object({
@@ -55,7 +56,7 @@ const editorSelectionSchema = z
     (selection) =>
       selection.startLine < selection.endLine ||
       (selection.startLine === selection.endLine && selection.startColumn <= selection.endColumn),
-    { message: "Editor selection must be ordered from start to end." }
+    { error: "Editor selection must be ordered from start to end." }
   );
 const gradingEditorViewStateSchema = z
   .object({
@@ -95,7 +96,7 @@ const appliedCommentSchema = z
   })
   .strict()
   .refine((comment) => comment.title?.trim() !== "" || comment.text.trim() !== "", {
-    message: "A grading comment requires a title or comment text."
+    error: "A grading comment requires a title or comment text."
   });
 const manualAdjustmentSchema = z
   .object({
@@ -240,20 +241,95 @@ export const validateGradingState = (value: unknown): GradingStateResult<Grading
       };
 };
 
-export const loadGradingState = (request: GradingStatePathRequest): LoadGradingStateResult => {
+type GradingStateTraceCaller = "review-import" | "student-snapshot";
+// Accept only bounded diagnostic metadata, separately from the state request.
+const snapshotTraceSchema = z
+  .object({
+    purpose: z.enum(["selected-student", "background-summary", "import-refresh", "unspecified"]),
+    requestId: z.uuid()
+  })
+  .strict();
+const STATE_TRACE_FINGERPRINT_LENGTH = 16;
+const stateTraceFingerprint = (value: string): string =>
+  createHash("sha256").update(value).digest("hex").slice(0, STATE_TRACE_FINGERPRINT_LENGTH);
+const stateTracePathFingerprint = (value: string): string => {
+  let canonical: string;
+  try {
+    canonical = fs.realpathSync.native(value);
+  } catch {
+    canonical = path.resolve(value);
+  }
+  return stateTraceFingerprint(canonical);
+};
+
+// Only observe the path already chosen by the load. Never resolve runtime storage
+// again: its resolver can seed artifacts. Keep all identifiers hashed and bounded.
+const traceGradingStateLoad = (
+  request: GradingStatePathRequest,
+  caller: GradingStateTraceCaller | undefined,
+  statePath: string | null,
+  result: LoadGradingStateResult,
+  trace: unknown
+): LoadGradingStateResult => {
+  if (
+    caller !== undefined &&
+    process.env.NODE_ENV === "development" &&
+    process.env.GRAIDER_STATE_TRACE === "1"
+  ) {
+    try {
+      const comments = result.status === "success" ? result.value.appliedComments : [];
+      const metadata = snapshotTraceSchema.safeParse(trace);
+      console.error(
+        `[graider-state-trace] ${JSON.stringify({
+          caller,
+          ...(caller === "student-snapshot" && metadata.success ? metadata.data : {}),
+          termFingerprint: stateTraceFingerprint(request.termCode),
+          assignmentFingerprint: stateTraceFingerprint(request.assignmentSlug),
+          stateFileFingerprint: statePath === null ? null : stateTracePathFingerprint(statePath),
+          courseRootFingerprint: stateTracePathFingerprint(request.courseRoot),
+          studentFingerprint: stateTraceFingerprint(request.studentId.trim().toLowerCase()),
+          loadedCommentCount: result.status === "failure" ? null : comments.length,
+          importedProvenanceCount:
+            result.status === "failure"
+              ? null
+              : comments.filter((comment) => comment.importProvenance !== undefined).length,
+          outcome:
+            result.status === "success" ? "read" : result.status === "missing" ? "missing" : "error"
+        })}`
+      );
+    } catch {
+      // Diagnostics must never change grading results, even if the console fails.
+    }
+  }
+  return result;
+};
+
+export const loadGradingState = (
+  request: GradingStatePathRequest,
+  caller?: GradingStateTraceCaller,
+  trace?: unknown
+): LoadGradingStateResult => {
   const statePath = createGradingStatePath(request);
+  const finish = (result: LoadGradingStateResult): LoadGradingStateResult =>
+    traceGradingStateLoad(
+      request,
+      caller,
+      statePath.status === "success" ? statePath.value : null,
+      result,
+      trace
+    );
   if (statePath.status === "failure")
-    return { status: "failure", code: statePath.code, message: statePath.message };
+    return finish({ status: "failure", code: statePath.code, message: statePath.message });
   let content: string;
   try {
     content = fs.readFileSync(statePath.value, "utf8");
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { status: "missing" };
-    return {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return finish({ status: "missing" });
+    return finish({
       status: "failure",
       code: "grading_state_read_failed",
       message: "Unable to read grading state."
-    };
+    });
   }
   try {
     const parsed = JSON.parse(content) as unknown;
@@ -263,18 +339,18 @@ export const loadGradingState = (request: GradingStatePathRequest): LoadGradingS
       "schemaVersion" in parsed &&
       (parsed as { schemaVersion?: unknown }).schemaVersion !== GRADING_STATE_SCHEMA_VERSION
     )
-      return {
+      return finish({
         status: "failure",
         code: "unsupported_grading_state_schema_version",
         message: "Unsupported grading state schema version."
-      };
-    return validateGradingState(parsed);
+      });
+    return finish(validateGradingState(parsed));
   } catch {
-    return {
+    return finish({
       status: "failure",
       code: "invalid_grading_state_json",
       message: "Grading state JSON is malformed."
-    };
+    });
   }
 };
 
@@ -300,10 +376,19 @@ export const saveGradingState = (
       code: "grading_state_student_mismatch",
       message: "State student ID does not match its path."
     };
+  const temporaryPath = `${statePath.value}.${randomUUID()}.tmp`;
+  let ownsTemporaryFile = false;
   try {
     fs.mkdirSync(path.dirname(statePath.value), { recursive: true });
-    const temporaryPath = `${statePath.value}.tmp`;
-    fs.writeFileSync(temporaryPath, `${JSON.stringify(validated.value, undefined, 2)}\n`, "utf8");
+    // Another process may save this student while a write is interrupted. Never
+    // share a staging inode that it could rename into the canonical record.
+    const descriptor = fs.openSync(temporaryPath, "wx");
+    ownsTemporaryFile = true;
+    try {
+      fs.writeFileSync(descriptor, `${JSON.stringify(validated.value, undefined, 2)}\n`, "utf8");
+    } finally {
+      fs.closeSync(descriptor);
+    }
     fs.renameSync(temporaryPath, statePath.value);
     return { status: "success", value: undefined };
   } catch {
@@ -312,5 +397,14 @@ export const saveGradingState = (
       code: "grading_state_write_failed",
       message: "Unable to save grading state."
     };
+  } finally {
+    if (ownsTemporaryFile) {
+      try {
+        fs.rmSync(temporaryPath, { force: true });
+      } catch {
+        // An abandoned private staging file is never authoritative. Cleanup
+        // failure must not change the result of the canonical rename.
+      }
+    }
   }
 };

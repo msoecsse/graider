@@ -42,6 +42,7 @@ import {
   reportApplyRepositoryProgress,
   type ApplyRepositoryProgressObserver
 } from "./apply-progress.js";
+import { recoverRepositoryBaseline } from "./recover-repository-baseline.js";
 
 const EMPTY_COUNT = 0;
 const PRIVATE_REPOSITORY = true;
@@ -809,6 +810,91 @@ const executeCreateRepository = async (
   }
 };
 
+/** Retry explicit creation-baseline failures; legacy template-sync repair keeps its own path. */
+const executeTrackedRepositoryBaseline = async (
+  input: ApplyExecutionContext,
+  state: ApplyState,
+  operation: PlanOperation
+): Promise<ApplyState> => {
+  const record = findManifestRecord(input, state.manifest, operation);
+  const matchesBaseline = (diagnostic: Diagnostic): boolean =>
+    diagnostic.context?.operationType === "verify_repository_baseline" &&
+    diagnostic.context.repositoryName === operation.repository_name;
+  const hasBaselineError = [...state.manifest.errors, ...(record?.errors ?? [])].some(
+    matchesBaseline
+  );
+  if (record === undefined || !record.repository.createdFromTemplate || !hasBaselineError)
+    return state;
+  const errorsBefore = state.errors.length;
+  let nextState: ApplyState;
+  try {
+    // Never replace an existing anchor with a different commit.
+    if (
+      record.repository.owner.toLowerCase() !==
+        input.config.course.github.organization.toLowerCase() ||
+      record.repository.name !== operation.repository_name
+    )
+      throw new GitHubClientError(
+        "api_error",
+        "The original repository baseline requires manual verification."
+      );
+    const anchors = await recoverRepositoryBaseline(input.githubClient, record.repository);
+    if (
+      record.repository.studentDefaultBranchCommitSha !== undefined &&
+      record.repository.studentDefaultBranchCommitSha !== anchors.studentDefaultBranchCommitSha
+    )
+      throw new GitHubClientError(
+        "api_error",
+        "The recorded student baseline does not match the verified original template commit."
+      );
+    nextState = persistManifest(
+      {
+        ...state,
+        manifest: updateRepositoryIdentity(state.manifest, {
+          studentId: record.studentId,
+          repository: anchors
+        })
+      },
+      input.manifestPath
+    );
+    // Clear stale evidence only after the verified anchors are durable.
+    if (nextState.errors.length > errorsBefore) return nextState;
+  } catch (error: unknown) {
+    nextState = recordError(
+      state,
+      normalizeGitHubError(error, operation, {
+        operationType: "verify_repository_baseline",
+        remediation:
+          "The baseline remains required. Verify the original template and repository history, then rerun Apply."
+      })
+    );
+  }
+  const errors = nextState.errors.slice(errorsBefore);
+  // Persist this attempt's failure instead of presenting an older failure as current.
+  const reconcileErrors = (diagnostics: readonly Diagnostic[]): Diagnostic[] => [
+    ...diagnostics.filter((diagnostic) => !matchesBaseline(diagnostic)),
+    ...errors
+  ];
+  const updatedRecord = findManifestRecord(input, nextState.manifest, operation);
+  if (updatedRecord === undefined) return nextState;
+  return persistManifest(
+    {
+      ...nextState,
+      manifest: upsertRepositoryRecord(
+        {
+          ...nextState.manifest,
+          errors: reconcileErrors(nextState.manifest.errors)
+        },
+        {
+          ...updatedRecord,
+          errors: reconcileErrors(updatedRecord.errors)
+        }
+      )
+    },
+    input.manifestPath
+  );
+};
+
 const executeStudentCollaborator = async (
   input: ApplyExecutionContext,
   state: ApplyState,
@@ -1314,7 +1400,29 @@ const executeOperation = async (
   }
 
   if (operation.status === "noop") {
-    return incrementSummary(state, "existing");
+    let nextState = isRepositoryCreationOperation(operation)
+      ? await executeTrackedRepositoryBaseline(input, state, operation)
+      : state;
+    const record = findManifestRecord(input, nextState.manifest, operation);
+    // A fresh plan has checked the immutable repository identity. Clear legacy
+    // creation failures only after any required baseline recovery is durable.
+    if (
+      isRepositoryCreationOperation(operation) &&
+      nextState.errors.length === state.errors.length &&
+      record?.repository.id !== undefined &&
+      (!record.repository.createdFromTemplate ||
+        (record.repository.templateSyncBaselineStatus === "initialized" &&
+          record.repository.templateCommitSha !== undefined &&
+          record.repository.studentDefaultBranchCommitSha !== undefined))
+    )
+      nextState = checkpointOperationDiagnostics(
+        input,
+        nextState,
+        operation,
+        state.warnings.length,
+        state.errors.length
+      );
+    return incrementSummary(nextState, "existing");
   }
 
   if (operation.status !== "planned") {
