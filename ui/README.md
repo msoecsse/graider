@@ -4,6 +4,8 @@ The Graider UI is an Electron desktop shell for the Graider CLI.
 
 ## Development
 
+Use Node.js 24.15 or later in the 24.x series for UI development and packaging.
+
 Run Vite and Electron in separate terminals:
 
 ```bash
