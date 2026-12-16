@@ -16,6 +16,9 @@ const SEMVER_PATCH_FLOORS = new Map([
 const FIRST_UNAFFECTED_SEMVER_MAJOR = 8;
 const SEMVER_PACKAGE_PATH = /(?:^|\/)node_modules\/semver$/u;
 const STABLE_PACKAGE_VERSION = /^\d+\.\d+\.\d+$/u;
+const MINIMATCH_PACKAGE_PATH = /(?:^|\/)node_modules\/minimatch$/u;
+const FIRST_AFFECTED_MINIMATCH_MAJOR = 7;
+const MINIMATCH_PATCH_FLOOR = "11.0.8";
 const GITHUB_CLI_PATTERN = /\bgh\s/u;
 const LIVE_TEST_COMMAND_PATTERN = /npm run test:live|vitest run tests\/live/u;
 
@@ -158,6 +161,21 @@ describe("CI and dependency hardening", () => {
       }
     }
   );
+
+  it("resolves root minimatch versions outside both affected advisory ranges", () => {
+    const lock = JSON.parse(fs.readFileSync(PACKAGE_MANAGER_LOCK, "utf8")) as {
+      packages: Record<string, { version?: string }>;
+    };
+    for (const [name, { version = "" }] of Object.entries(lock.packages)) {
+      if (MINIMATCH_PACKAGE_PATH.test(name)) {
+        const [major] = version.split(".");
+        const patched =
+          Number(major) < FIRST_AFFECTED_MINIMATCH_MAJOR ||
+          version.localeCompare(MINIMATCH_PATCH_FLOOR, "en", { numeric: true }) >= 0;
+        expect(STABLE_PACKAGE_VERSION.test(version) && patched, `${name}@${version}`).toBe(true);
+      }
+    }
+  });
 
   it("keeps package-lock.json available for npm ci", () => {
     expect(fs.existsSync(PACKAGE_MANAGER_LOCK)).toBe(true);
