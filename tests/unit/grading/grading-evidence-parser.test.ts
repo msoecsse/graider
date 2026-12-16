@@ -94,6 +94,32 @@ describe("parseGradingEvidence", () => {
     });
   });
 
+  it("preserves quoted grading attributes with whitespace around the equals sign", () => {
+    const result = parseGradingEvidence({
+      metadataJson: metadata({ junit: { outcome: "failure" }, checkstyle: { outcome: "failure" } }),
+      junitReports: [
+        {
+          name: "quoted-attributes.xml",
+          content: junit(
+            '<testcase name = "compares values"><failure message = "expected x = 1"/></testcase>'
+          )
+        }
+      ],
+      checkstyleXml:
+        '<checkstyle><file name = "src/Example.java"><error line = "4" severity = "warning" message = "expected x = 1"/></file></checkstyle>'
+    });
+
+    expect(result).toMatchObject({
+      status: "success",
+      value: {
+        junit: { failures: [{ name: "compares values", message: "expected x = 1" }] },
+        checkstyle: {
+          violations: [{ file: "src/Example.java", line: 4, message: "expected x = 1" }]
+        }
+      }
+    });
+  });
+
   it("aggregates multiple JUnit report files in input order", () => {
     const result = parseGradingEvidence({
       metadataJson: fixture("metadata-failed-tests.json"),
