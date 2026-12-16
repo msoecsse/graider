@@ -25,6 +25,6 @@ runs:
         EXPECTED_PLATFORM: ${{ runner.os == 'Windows' && 'win32' || runner.os == 'macOS' && 'darwin' || 'linux' }}
       run: node -e 'if (process.arch !== process.env.EXPECTED_ARCH || process.platform !== process.env.EXPECTED_PLATFORM) process.exit(1)'
     - shell: bash
-      run: npm ci
+      run: npm run ci:install
     - shell: bash
-      run: npm ci --prefix ui
+      run: npm run ci:install -- --prefix ui

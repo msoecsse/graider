@@ -20,6 +20,7 @@
     "test:watch": "vitest",
     "test:live": "vitest run tests/live",
     "build:electron-backends": "npm --prefix ui run build:template-sync",
+    "ci:install": "node scripts/ci/install-dependencies.ts",
     "typecheck": "npm run build:electron-backends && npm run typecheck:prepared",
     "typecheck:prepared": "tsc --noEmit",
     "lint": "eslint .",
