@@ -28,6 +28,7 @@ jobs:
     name: Select conservative regression coverage
     runs-on: ubuntu-latest
     outputs:
+      scoped: ${{ steps.selection.outputs.scoped }}
       root: ${{ steps.selection.outputs.root }}
       ui: ${{ steps.selection.outputs.ui }}
       gui: ${{ steps.selection.outputs.gui }}
@@ -100,7 +101,7 @@ jobs:
         env:
           CI_SELECTION_PATH: ${{ runner.temp }}/ci-selection/ci-selection.json
       - run: npm run build
-      - run: npm --prefix ui run build
+      - run: npm --prefix ui run build:prepared
       - name: Mandatory dependency security audit
         if: ${{ always() }}
         run: npm run audit
@@ -182,6 +183,8 @@ jobs:
             architecture: x64
             target: Windows x64
     runs-on: ${{ matrix.runner }}
+    env:
+      CI_SCOPED_NATIVE: ${{ needs.select.outputs.scoped }}
     steps:
       - name: Preserve repository line endings
         run: git config --global core.autocrlf false
@@ -190,11 +193,17 @@ jobs:
         with:
           architecture: ${{ matrix.architecture || 'x64' }}
       - run: npm run build:electron-backends
+      - &download-native-selection
+        if: ${{ needs.select.outputs.scoped == 'true' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: ci-selection
+          path: ${{ runner.temp }}/ci-selection
       - name: Apply latency, ordering, diagnostics, OAuth and recovery regressions
-        run: npx vitest run --maxWorkers=2 tests/performance tests/unit/planning tests/unit/github tests/unit/github-readiness-validation.test.ts tests/unit/workflows/managed-workflow-deployment.test.ts tests/unit/groups/group-target-executor.test.ts tests/cli/apply.test.ts tests/cli/assignment-apply.test.ts tests/cli/gui-assignment-apply.test.ts tests/cli/legacy-mutation-boundary.test.ts tests/unit/execution/authoritative-legacy-course.test.ts tests/recovery/apply-recovery.test.ts tests/architecture/github-host-boundary.test.ts
+        run: node --import tsx scripts/ci/focused.ts --native --maxWorkers=2 tests/performance tests/unit/planning tests/unit/github tests/unit/github-readiness-validation.test.ts tests/unit/workflows/managed-workflow-deployment.test.ts tests/unit/groups/group-target-executor.test.ts tests/cli/apply.test.ts tests/cli/assignment-apply.test.ts tests/cli/gui-assignment-apply.test.ts tests/cli/legacy-mutation-boundary.test.ts tests/unit/execution/authoritative-legacy-course.test.ts tests/recovery/apply-recovery.test.ts tests/architecture/github-host-boundary.test.ts
       - name: Immediate Apply outcome and reconciliation regressions
         working-directory: ui
-        run: npx vitest run --maxWorkers=2 src/apply-preview
+        run: node --import tsx ../scripts/ci/focused.ts --native --maxWorkers=2 src/apply-preview
       - name: Job duration summary
         if: ${{ always() }}
         shell: bash
@@ -214,6 +223,8 @@ jobs:
             architecture: x64
             target: Windows x64
     runs-on: ${{ matrix.runner }}
+    env:
+      CI_SCOPED_NATIVE: ${{ needs.select.outputs.scoped }}
     steps:
       - name: Preserve repository line endings
         run: git config --global core.autocrlf false
@@ -222,14 +233,15 @@ jobs:
         with:
           architecture: ${{ matrix.architecture || 'x64' }}
       - run: npm run build:electron-backends
+      - *download-native-selection
       - name: Test local grading, cache leases, account invalidation and publication safeguards
         working-directory: ui
         env:
           GRAIDER_GRADING_PERFORMANCE: "1"
           GRAIDER_GRADING_BENCHMARK: "1"
-        run: npx vitest run --maxWorkers=2 electron/gradingStudentRepositoryUpdate.integration.test.ts electron/gradingStudentRepositoryUpdateService.test.ts src/grading-workspace/GradingWorkspacePublication.test.tsx electron/gradingLocalPerformance.integration.test.ts electron/gradingPerformance.test.ts electron/migrationReconciliationService.test.ts electron/courseStartup.integration.test.ts electron/remoteCourseDiscovery.test.ts src/dashboard/DashboardDataContext.test.tsx src/grading-workspace/GradingWorkspaceRoute.test.tsx electron/githubClientProvider.test.ts electron/gradingStudentEvidenceService.test.ts electron/managedCourseLeases.test.ts electron/managedLocalRead.integration.test.ts electron/managedRuntimeWriteSafety.test.ts electron/managedOperationBridge.integration.test.ts electron/gradingStudentReportPublicationService.test.ts src/grading-workspace/GradingWorkspaceEvidencePanel.test.tsx src/grading-workspace/GradingWorkspaceKeyboardShortcuts.test.tsx
+        run: node --import tsx ../scripts/ci/focused.ts --native --maxWorkers=2 electron/gradingStudentRepositoryUpdate.integration.test.ts electron/gradingStudentRepositoryUpdateService.test.ts src/grading-workspace/GradingWorkspacePublication.test.tsx electron/gradingLocalPerformance.integration.test.ts electron/gradingPerformance.test.ts electron/migrationReconciliationService.test.ts electron/courseStartup.integration.test.ts electron/remoteCourseDiscovery.test.ts src/dashboard/DashboardDataContext.test.tsx src/grading-workspace/GradingWorkspaceRoute.test.tsx electron/githubClientProvider.test.ts electron/gradingStudentEvidenceService.test.ts electron/managedCourseLeases.test.ts electron/managedLocalRead.integration.test.ts electron/managedRuntimeWriteSafety.test.ts electron/managedOperationBridge.integration.test.ts electron/gradingStudentReportPublicationService.test.ts src/grading-workspace/GradingWorkspaceEvidencePanel.test.tsx src/grading-workspace/GradingWorkspaceKeyboardShortcuts.test.tsx
       - name: Test actual student Git updates and grading preservation
-        run: npx vitest run --maxWorkers=2 tests/unit/grading/grading-student-repository-update.test.ts tests/unit/git/git-command-workspace.test.ts
+        run: node --import tsx scripts/ci/focused.ts --native --maxWorkers=2 tests/unit/grading/grading-student-repository-update.test.ts tests/unit/git/git-command-workspace.test.ts
       - name: Job duration summary
         if: ${{ always() }}
         shell: bash
@@ -249,6 +261,8 @@ jobs:
             architecture: x64
             target: Windows x64
     runs-on: ${{ matrix.runner }}
+    env:
+      CI_SCOPED_NATIVE: ${{ needs.select.outputs.scoped }}
     steps:
       - name: Preserve repository line endings
         run: git config --global core.autocrlf false
@@ -257,19 +271,23 @@ jobs:
         with:
           architecture: ${{ matrix.architecture || 'x64' }}
       - run: npm run build:electron-backends
+      - *download-native-selection
+      - name: Mandatory native credential and IPC mutation checks
+        working-directory: ui
+        run: npx vitest run --maxWorkers=2 electron/assignmentApplyRunner.test.ts electron/tokenResolver.test.ts electron/managedCourseMutationGuard.test.ts
       - name: Test Apply IPC and immediate assignment publication
         working-directory: ui
-        run: npx vitest run --maxWorkers=2 electron/assignmentApplyRunner.test.ts electron/tokenResolver.test.ts electron/managedCourseMutationGuard.test.ts electron/managedOperational.integration.test.ts
+        run: node --import tsx ../scripts/ci/focused.ts --native --maxWorkers=2 electron/managedOperational.integration.test.ts
       - name: Test Review Import local Git evidence and faculty recovery workflow
-        run: npx vitest run --maxWorkers=2 tests/unit/review-import
+        run: node --import tsx scripts/ci/focused.ts --native --maxWorkers=2 tests/unit/review-import
       - name: Test Review Import main-process validation and preview
         working-directory: ui
-        run: npx vitest run --maxWorkers=2 electron/reviewImportService.test.ts electron/reviewImportSynchronization.integration.test.ts src/review-import/ReviewImportWorkflow.test.tsx
+        run: node --import tsx ../scripts/ci/focused.ts --native --maxWorkers=2 electron/reviewImportService.test.ts electron/reviewImportSynchronization.integration.test.ts src/review-import/ReviewImportWorkflow.test.tsx
       - name: Test serial issue orchestrator process and recovery safeguards
-        run: npx vitest run --maxWorkers=2 tests/unit/orchestrator.test.ts tests/unit/orchestrator-grt1.test.ts tests/unit/orchestrator-grt1-watchdog.test.ts tests/unit/orchestrator-grt1-checkout.test.ts tests/unit/orchestrator-baseline.test.ts
+        run: node --import tsx scripts/ci/focused.ts --native --maxWorkers=2 tests/unit/orchestrator.test.ts tests/unit/orchestrator-grt1.test.ts tests/unit/orchestrator-grt1-watchdog.test.ts tests/unit/orchestrator-grt1-checkout.test.ts tests/unit/orchestrator-baseline.test.ts
       - name: Diagnose standalone GRT1 receiver timings for issue 74
         if: ${{ always() }}
-        run: npx vitest run --maxWorkers=2 --silent=false tests/unit/orchestrator-grt1.test.ts
+        run: node --import tsx scripts/ci/focused.ts --native --maxWorkers=2 --silent=false tests/unit/orchestrator-grt1.test.ts
       - name: Job duration summary
         if: ${{ always() }}
         shell: bash
@@ -318,6 +336,8 @@ jobs:
             architecture: x64
             target: Windows x64
     runs-on: ${{ matrix.runner }}
+    env:
+      CI_SCOPED_NATIVE: ${{ needs.select.outputs.scoped }}
     steps:
       - name: Preserve repository line endings
         run: git config --global core.autocrlf false
@@ -326,7 +346,19 @@ jobs:
         with:
           architecture: ${{ matrix.architecture || 'x64' }}
       - name: Complete permanent migration regression suite
+        if: ${{ needs.select.outputs.scoped != 'true' }}
         run: npm run test:migration
+      - *download-native-selection
+      - name: Build bridges for affected migration tests
+        if: ${{ needs.select.outputs.scoped == 'true' }}
+        run: npm run build:electron-backends
+      - name: Affected root migration tests
+        if: ${{ needs.select.outputs.scoped == 'true' }}
+        run: node --import tsx scripts/ci/focused.ts --native-script test:migration:root
+      - name: Affected UI migration tests
+        if: ${{ needs.select.outputs.scoped == 'true' }}
+        working-directory: ui
+        run: node --import tsx ../scripts/ci/focused.ts --native-script test:migration
       - name: Job duration summary
         if: ${{ always() }}
         shell: bash

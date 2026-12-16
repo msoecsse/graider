@@ -222,8 +222,8 @@ suite remains required after Phase 9. See
 `.github/workflows/ci.yml` owns automated CI. Every triggered run performs fast
 feedback: test hygiene, root/UI typechecks, lint, both format checks, both builds,
 CI selection/gate and architecture/security tests, and focused changed-file tests. Vitest `related` follows
-static transitive imports for scoped source changes. Changed test files and
-affected tests across project boundaries run directly. A nonempty focused request finding no tests fails rather than silently
+static transitive imports for scoped development push sources. Development PRs
+resolve affected test files in the selector and run those files directly. A nonempty focused request finding no tests fails rather than silently
 accepting missing coverage. The fast lane does not install Java or run GUI fixtures.
 
 Every run also requires `npm run audit` (`npm audit --audit-level=high`) in fast
@@ -244,27 +244,35 @@ must be the PR merge ref and the merge commit must have the event base and head
 as its two parents in that order. Unknown events, mismatches, and unavailable
 history select full regression. There are no workflow-level path filters.
 
-| Change                                                                                                                              | Additional coverage                                                                           |
-| ----------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| Root/docs Markdown only                                                                                                             | Fast feedback                                                                                 |
-| Explicit renderer feature leaf or root test                                                                                         | Focused tests; native domain jobs as below                                                    |
-| Renderer imports crossing features                                                                                                  | Transitive importer domains, including their native jobs                                      |
-| Apply, assignment, planning or execution tests/UI                                                                                   | Apply and IPC/security/recovery on both native targets                                        |
-| Grading, reports, comments, dashboard or Review Import tests/UI                                                                     | Grading, Apply, IPC/security/recovery and credential-free signing tests on both targets       |
-| Migration, schemas, course/faculty management, authorization, Git, tokens, IPC or reconciliation                                    | Complete native migration target plus Apply, grading, IPC/security/recovery and signing tests |
-| Workflow-generation/GUI tests                                                                                                       | Real JavaFX fixtures, plus applicable native jobs                                             |
-| Grade-preview, planning or reporting backend leaf on a development PR                                                               | Focused tests and the relevant native domain jobs. CLI consumers also select root regression  |
-| Other backend source, shared renderer, fixtures/helpers, dependencies, configuration, CI tooling/workflows, unknown or deleted code | Full regression                                                                               |
+Development pushes retain their existing broad native domain checks, with full
+regression for backend and shared changes. Scoped development PRs use the test
+files affected by the diff and transitive import graph.
 
-The backend allowlist is scoped to development PRs. Push validation keeps full
-regression for backend changes. The dependency traversal follows transitive local
-imports, re-exports, and literal Electron bridge entry paths. Shared, generated
-bridge, or otherwise unclassified production consumers select full regression.
-Computed backend test imports require the complete suite for their project when
-a source change could affect them. The
-App/AppRoutes/main composition roots are covered through the related test graph.
-Scoped PRs always run native IPC/security/recovery and credential-free signing on
-both native platforms, including documentation-only PRs.
+| Development PR change                                                                                                                          | Additional coverage                                                                                   |
+| ---------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| Root/docs Markdown only                                                                                                                        | Fast feedback and mandatory native security and signing                                               |
+| Explicit renderer feature leaf or root test                                                                                                    | Exact changed and dependent tests                                                                     |
+| Grade-preview, planning or reporting backend leaf                                                                                              | Exact dependent tests. CLI consumers also select root checks and native suites that exercise the CLI. |
+| Affected test present in a native suite                                                                                                        | Run that test on both native targets with the suite's existing settings                               |
+| Shared, generated production bridge, unclassified consumer, fixtures/helpers, dependencies, configuration, CI tooling, unknown or deleted code | Full regression                                                                                       |
+
+The dependency graph follows transitive local imports, re-exports, and literal
+Electron bridge entry paths. Source changes include tests with computed imports
+as possible consumers. A scoped production leaf without an identifiable test
+or CLI consumer selects full regression. The App/AppRoutes/main composition
+roots are followed through to their affected tests.
+
+The native selector reads the Vitest filters from the existing workflow
+commands and the permanent migration scripts. Scoped job steps intersect those
+filters with the concrete affected test paths. The full mode passes the
+complete suite filters to Vitest. An unclassified native command selects full
+regression. Native credential handling, IPC mutation guards, and
+credential-free signing run on both platforms for every scoped PR. The
+remaining native integration and performance suites run for affected tests or
+full regression.
+
+Fast feedback builds the backend bridges before typechecking and reuses those
+generated files for the prepared UI build in the same job.
 
 Full regression runs for pull requests outside the development scope, pushes to
 `master` or `release/**`, and `workflow_dispatch` with `full_regression: true` (the

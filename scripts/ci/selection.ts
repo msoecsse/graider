@@ -15,19 +15,23 @@ export interface Change {
   path: string;
 }
 export interface Selection {
+  scoped: boolean;
   jobs: Record<RegressionJob, boolean>;
   reasons: string[];
   related: string[];
+  nativeRelated: string[];
 }
 
 export function fullSelection(reason: string): Selection {
   return {
+    scoped: false,
     jobs: Object.fromEntries(REGRESSION_JOBS.map((job) => [job, true])) as Record<
       RegressionJob,
       boolean
     >,
     reasons: [reason],
-    related: []
+    related: [],
+    nativeRelated: []
   };
 }
 
@@ -62,12 +66,14 @@ export function selectChanges(
 ): Selection {
   if (changes.length === 0) return fullSelection("No reliable changed files");
   const selection: Selection = {
+    scoped: scopedPullRequest,
     jobs: Object.fromEntries(REGRESSION_JOBS.map((job) => [job, false])) as Record<
       RegressionJob,
       boolean
     >,
     reasons: [],
-    related: []
+    related: [],
+    nativeRelated: []
   };
   if (scopedPullRequest) {
     selection.jobs.safety = true;
@@ -91,7 +97,9 @@ export function selectChanges(
   }
   const affected = new Set(selection.related);
   for (const file of importers) {
-    if (!affected.has(file) && !appComposition.test(file)) {
+    if (appComposition.test(file)) {
+      if (scopedPullRequest && /\.test\.tsx?$/.test(file)) affected.add(file);
+    } else if (!affected.has(file)) {
       if (backendChanged && file.startsWith("src/cli/")) {
         // CLI tests can launch the bundled entry in a subprocess without importing it.
         selection.jobs.root = true;
@@ -106,6 +114,11 @@ export function selectChanges(
       }
       affected.add(file);
     }
+  }
+
+  if (scopedPullRequest) {
+    selection.related = [...affected].filter((file) => /\.test\.tsx?$/.test(file));
+    return selection;
   }
 
   // Vitest's related traversal runs inside each project's configuration.
@@ -145,6 +158,11 @@ export function gateFailures(
   results: Record<string, { result: string }>
 ): string[] {
   const failures: string[] = [];
+  if (selection.scoped !== "true" && selection.scoped !== "false")
+    failures.push("scoped: invalid selection");
+  if (selection.scoped === "true")
+    for (const job of ["safety", "signing"])
+      if (selection[job] !== "true") failures.push(`${job}: mandatory for scoped PRs`);
   for (const job of ["select", "fast", ...REGRESSION_JOBS]) {
     const required = job === "select" || job === "fast" || selection[job] === "true";
     const result = results[job]?.result;

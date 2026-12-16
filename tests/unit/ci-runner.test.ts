@@ -65,7 +65,7 @@ describe("CI selector event and Git integration", () => {
       Object.fromEntries(["select", "fast", ...jobs].map((job) => [job, { result: "success" }]));
     values.select = {
       result: "success",
-      outputs: Object.fromEntries(jobs.map((job) => [job, "true"]))
+      outputs: { ...Object.fromEntries(jobs.map((job) => [job, "true"])), scoped: "false" }
     };
     const runGate = () =>
       spawnSync(process.execPath, [path.join(projectRoot, "scripts/ci/gate.ts")], {
@@ -109,6 +109,10 @@ describe("CI selector event and Git integration", () => {
     write(leaf, "export const order = 1;");
     write(importer, 'export { order } from "./order.js";');
     write(cli, 'export { order } from "../../planning/plan.js";');
+    const applyTest = "tests/cli/apply.test.ts";
+    const focusedTest = "tests/unit/planning/operation-ordering.test.ts";
+    write(applyTest, 'export const command = "graider apply";');
+    write(focusedTest, 'export { order } from "../../../src/planning/plan.js";');
     git(directory, "add", ".");
     git(directory, "commit", "--quiet", "-m", "common ancestor");
     git(directory, "checkout", "--quiet", "-b", "feature");
@@ -137,7 +141,8 @@ describe("CI selector event and Git integration", () => {
       CI_BASE_SHA: feature
     };
     const result = select(directory, event, env);
-    expect(result.related).toEqual([leaf]);
+    expect(result.related).toEqual([focusedTest]);
+    expect(result.nativeRelated).toEqual([focusedTest, applyTest]);
     expect(result.reasons).toContain(`Comparison: ${base}..${merge}`);
     expect(result.reasons).toContain(`CLI consumer requires root regression: ${cli}`);
     expect(result.jobs).toMatchObject({
@@ -223,7 +228,7 @@ describe("CI selector event and Git integration", () => {
       ...Object.fromEntries(jobs.map((job) => [job, { result: "skipped" }])),
       select: {
         result: "success",
-        outputs: Object.fromEntries(jobs.map((job) => [job, "false"]))
+        outputs: { ...Object.fromEntries(jobs.map((job) => [job, "false"])), scoped: "false" }
       },
       fast: { result: "failure" }
     };

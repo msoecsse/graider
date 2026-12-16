@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { readFileSync } from "node:fs";
+import { matchingNativeTests, nativeJobsForTests } from "../../scripts/ci/native-tests.js";
 import {
   fullSelection,
   gateFailures,
@@ -68,12 +69,13 @@ describe("conservative CI selection", () => {
       ["tests/unit/planning/operation-ordering.test.ts"],
       true
     );
-    expect(result.related).toEqual([file]);
+    expect(result.related).toEqual(["tests/unit/planning/operation-ordering.test.ts"]);
+    expect(nativeJobsForTests(result.related)).toEqual(["apply"]);
     expect(result.jobs).toEqual({
       root: false,
       ui: false,
       gui: false,
-      apply: true,
+      apply: false,
       grading: false,
       safety: true,
       signing: true,
@@ -96,7 +98,7 @@ describe("conservative CI selection", () => {
       true
     );
     expect(result.jobs.root).toBe(true);
-    expect(result.jobs.grading).toBe(true);
+    expect(result.jobs.grading).toBe(false);
     expect(result.jobs.ui).toBe(false);
     expect(result.related).toContain("ui/src/grade-preview/GradePreviewPage.test.tsx");
   });
@@ -104,6 +106,25 @@ describe("conservative CI selection", () => {
     const change = { status: "M", path: "src/reporting/report-writer.ts" };
     for (const consumer of ["ui/electron/reportService.ts", "ui/scripts/build-template-sync.mjs"])
       expect(selectChanges([change], [consumer], true).jobs).toEqual(fullSelection("bridge").jobs);
+  });
+  it("keeps dashboard page checks focused and routes context tests to their exact native suite", () => {
+    const pageTest = "ui/src/dashboard/DashboardPage.test.tsx";
+    const contextTest = "ui/src/dashboard/DashboardDataContext.test.tsx";
+    expect(nativeJobsForTests([pageTest])).toEqual([]);
+    expect(nativeJobsForTests([contextTest])).toEqual(["grading"]);
+    expect(
+      matchingNativeTests([pageTest, contextTest], "ui", [
+        "src/dashboard/DashboardDataContext.test.tsx",
+        "electron/gradingLocalPerformance.integration.test.ts"
+      ])
+    ).toEqual(["src/dashboard/DashboardDataContext.test.tsx"]);
+  });
+  it("routes exact native Apply, migration and orchestrator tests to their declared suites", () => {
+    expect(nativeJobsForTests(["ui/src/apply-preview/ApplyPreviewPage.test.tsx"])).toEqual([
+      "apply"
+    ]);
+    expect(nativeJobsForTests(["tests/unit/migration/course.test.ts"])).toEqual(["migration"]);
+    expect(nativeJobsForTests(["tests/unit/orchestrator-grt1.test.ts"])).toEqual(["safety"]);
   });
   it("includes transitive cross-feature importer domains", () => {
     expect(
@@ -135,7 +156,10 @@ describe("conservative CI selection", () => {
 });
 
 describe("required CI gate", () => {
-  const selected = Object.fromEntries(REGRESSION_JOBS.map((job) => [job, "true"]));
+  const selected = {
+    ...Object.fromEntries(REGRESSION_JOBS.map((job) => [job, "true"])),
+    scoped: "false"
+  };
   const successful = Object.fromEntries(
     ["select", "fast", ...REGRESSION_JOBS].map((job) => [job, { result: "success" }])
   );
@@ -166,6 +190,7 @@ describe("required CI gate", () => {
     const outputs = Object.fromEntries(
       Object.entries(selection.jobs).map(([job, value]) => [job, String(value)])
     );
+    outputs.scoped = "false";
     const results = {
       ...Object.fromEntries(REGRESSION_JOBS.map((job) => [job, { result: "skipped" }])),
       select: { result: "success" },
@@ -175,6 +200,14 @@ describe("required CI gate", () => {
     for (const result of ["failure", "cancelled", "skipped"]) {
       expect(gateFailures(outputs, { ...results, fast: { result } })).toEqual([`fast: ${result}`]);
     }
+  });
+  it("rejects a missing selection mode or a scoped PR without mandatory native security", () => {
+    expect(gateFailures({ ...selected, scoped: "" }, successful)).toContain(
+      "scoped: invalid selection"
+    );
+    expect(gateFailures({ ...selected, scoped: "true", safety: "false" }, successful)).toContain(
+      "safety: mandatory for scoped PRs"
+    );
   });
   it("rejects a failed selector or missing fast path", () => {
     expect(gateFailures(selected, { ...successful, select: { result: "failure" } })).toContain(
@@ -208,6 +241,16 @@ describe("required CI gate", () => {
     expect(
       workflow.jobs.fast?.steps?.some((step) => step.run?.includes("src/security-boundary.test.ts"))
     ).toBe(true);
+    expect(workflow.jobs.safety?.steps).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: "Mandatory native credential and IPC mutation checks",
+          run: expect.stringContaining(
+            "electron/assignmentApplyRunner.test.ts electron/tokenResolver.test.ts electron/managedCourseMutationGuard.test.ts"
+          )
+        })
+      ])
+    );
     expect(workflow.jobs.required?.needs).toEqual(
       expect.arrayContaining(["select", "fast", ...REGRESSION_JOBS])
     );

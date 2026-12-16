@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import ts from "typescript";
+import { nativeJobsForTests } from "./native-tests.js";
 import { fullSelection, parseChanges, selectChanges, type Selection } from "./selection.js";
 
 interface Event {
@@ -55,8 +56,9 @@ function hasUntraceableImport(node: ts.Node): boolean {
 }
 
 function transitiveImporters(changed: string[]): {
-  importers: string[];
-  testProjects: Set<"root" | "ui">;
+  importerSets: Map<string, Set<string>>;
+  opaqueTests: string[];
+  cliTests: string[];
 } {
   const files = git(
     "ls-files",
@@ -71,7 +73,7 @@ function transitiveImporters(changed: string[]): {
     .split("\0")
     .filter((file) => /\.(tsx?|[cm]?js|css)$/.test(file));
   const reverse = new Map<string, string[]>();
-  const testProjects = new Set<"root" | "ui">();
+  const opaqueTests: string[] = [];
   const sourceChanged = changed.some((file) => !/\.test\.tsx?$/.test(file));
   const options: ts.CompilerOptions = {
     moduleResolution: ts.ModuleResolutionKind.Bundler,
@@ -89,9 +91,8 @@ function transitiveImporters(changed: string[]): {
       hasUntraceableImport(ts.createSourceFile(file, source, ts.ScriptTarget.Latest))
     ) {
       if (/\.test\.tsx?$/.test(file) && !file.startsWith("ui/src/")) {
-        // Cover the whole test project when a source change could affect an opaque
-        // consumer within that project.
-        if (sourceChanged) testProjects.add(file.startsWith("ui/") ? "ui" : "root");
+        // Include opaque test consumers when the change can affect production imports.
+        if (sourceChanged) opaqueTests.push(file);
       } else {
         const domain = file.startsWith("ui/src/") ? "renderer" : "backend";
         throw new Error(`Untraceable ${domain} import: ${file}`);
@@ -119,10 +120,19 @@ function transitiveImporters(changed: string[]): {
       }
     }
   }
-  const impacted = new Set(changed);
-  for (const file of impacted)
-    for (const importer of reverse.get(file) ?? []) impacted.add(importer);
-  return { importers: [...impacted].filter((file) => !changed.includes(file)), testProjects };
+  const importerSets = new Map<string, Set<string>>();
+  for (const source of changed) {
+    const impacted = new Set([source]);
+    for (const file of impacted)
+      for (const importer of reverse.get(file) ?? []) impacted.add(importer);
+    impacted.delete(source);
+    importerSets.set(source, impacted);
+  }
+  return {
+    importerSets,
+    opaqueTests,
+    cliTests: files.filter((file) => /^tests\/cli\/.*\.test\.ts$/.test(file))
+  };
 }
 
 function determineSelection(event: Event): Selection {
@@ -146,13 +156,37 @@ function determineSelection(event: Event): Selection {
     git("diff", "--no-renames", "--name-status", "-z", base, head, "--")
   );
   let selection = selectChanges(changes, [], scopedPullRequest);
-  if (selection.related.length > 0) {
-    const { importers, testProjects } = transitiveImporters(selection.related);
+  const trackedChanges = changes
+    .map((change) => change.path)
+    .filter((file) => !/^(docs\/.*\.md|[^/]+\.md)$/.test(file));
+  if ((selection.scoped && trackedChanges.length > 0) || selection.related.length > 0) {
+    const { importerSets, opaqueTests, cliTests } = transitiveImporters(trackedChanges);
+    const importers = [...new Set([...importerSets.values()].flatMap((files) => [...files]))];
     selection = selectChanges(changes, importers, scopedPullRequest);
-    for (const project of testProjects) {
-      if (!selection.jobs[project]) {
-        selection.jobs[project] = true;
-        selection.reasons.push(`Computed test imports require ${project} regression`);
+    if (selection.scoped) {
+      const uncovered = [...importerSets].find(
+        ([source, consumers]) =>
+          !/\.test\.tsx?$/.test(source) &&
+          ![...consumers].some((file) => /\.test\.tsx?$/.test(file) || file.startsWith("src/cli/"))
+      );
+      if (uncovered) return fullSelection(`No identifiable tests for source: ${uncovered[0]}`);
+      selection.related = [...new Set([...selection.related, ...opaqueTests])];
+      if (opaqueTests.length > 0) selection.reasons.push("Included tests with computed imports");
+      const nativeTests = selection.jobs.root
+        ? [...selection.related, ...cliTests]
+        : selection.related;
+      for (const job of nativeJobsForTests(nativeTests)) {
+        selection.jobs[job] = true;
+        selection.reasons.push(`Affected tests are in the ${job} native suite`);
+      }
+      selection.nativeRelated = nativeTests;
+    } else {
+      for (const file of opaqueTests) {
+        const project = file.startsWith("ui/") ? "ui" : "root";
+        if (!selection.jobs[project]) {
+          selection.jobs[project] = true;
+          selection.reasons.push(`Computed test imports require ${project} regression`);
+        }
       }
     }
   }
@@ -171,9 +205,12 @@ try {
   );
 }
 writeFileSync("ci-selection.json", JSON.stringify(selection));
-if (process.env.GITHUB_OUTPUT)
+const output = process.env.GITHUB_OUTPUT;
+if (output) {
+  appendFileSync(output, `scoped=${String(selection.scoped)}\n`);
   for (const [job, enabled] of Object.entries(selection.jobs))
-    appendFileSync(process.env.GITHUB_OUTPUT, `${job}=${String(enabled)}\n`);
+    appendFileSync(output, `${job}=${String(enabled)}\n`);
+}
 if (process.env.GITHUB_STEP_SUMMARY)
   appendFileSync(
     process.env.GITHUB_STEP_SUMMARY,
