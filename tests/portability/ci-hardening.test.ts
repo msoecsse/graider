@@ -77,6 +77,24 @@ describe("CI and dependency hardening", () => {
     }
   });
 
+  it("runs the required native grading benchmark without competing Vitest files", () => {
+    const workflow = parse(fs.readFileSync(CI_WORKFLOW_PATH, "utf8")) as ValidationWorkflow;
+    const benchmarkFile = "electron/gradingLocalPerformance.integration.test.ts";
+    const gradingSteps = workflow.jobs.grading?.steps ?? [];
+    const benchmarkRuns = gradingSteps.filter((step) => step.run?.includes(benchmarkFile));
+    expect(benchmarkRuns).toHaveLength(1);
+    const [benchmark] = benchmarkRuns;
+    expect(benchmark?.run?.match(/\S+\.test\.tsx?\b/gu)).toEqual([benchmarkFile]);
+    expect(benchmark).toMatchObject({
+      "working-directory": "ui",
+      env: { GRAIDER_GRADING_PERFORMANCE: "1", GRAIDER_GRADING_BENCHMARK: "1" }
+    });
+    expect(benchmark?.if).toBe(
+      "${{ !cancelled() && steps.grading_integration.outcome != 'skipped' }}"
+    );
+    expect(benchmark?.["continue-on-error"]).toBeUndefined();
+  });
+
   it("defines normal and gated-live npm scripts", () => {
     const packageJson = readPackageJson();
 
