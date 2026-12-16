@@ -1,0 +1,38 @@
+name: Nightly full development regression
+
+on:
+  schedule:
+    - cron: "15 3 * * *"
+      timezone: America/Chicago
+
+permissions: {}
+
+jobs:
+  dispatch:
+    name: Dispatch full regression on remote-course-v2
+    if: ${{ github.repository == 'msoecsse/graider' && github.ref == 'refs/heads/master' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Start CI and record its run link
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { data } = await github.request(
+              'POST /repos/{owner}/{repo}/actions/workflows/{workflow_id}/dispatches',
+              {
+                ...context.repo,
+                workflow_id: 'ci.yml',
+                ref: 'remote-course-v2',
+                inputs: { full_regression: 'true' },
+                headers: { 'X-GitHub-Api-Version': '2026-03-10' },
+              }
+            );
+            const { owner, repo } = context.repo;
+            const runs = `https://github.com/${owner}/${repo}/actions/workflows/ci.yml?query=branch%3Aremote-course-v2+event%3Aworkflow_dispatch`;
+            await core.summary
+              .addHeading('Nightly full regression on remote-course-v2')
+              .addLink(data?.html_url ? 'Dispatched CI run' : 'Recent full regression runs', data?.html_url || runs)
+              .write();
