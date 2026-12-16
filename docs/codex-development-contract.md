@@ -222,8 +222,8 @@ suite remains required after Phase 9. See
 `.github/workflows/ci.yml` owns automated CI. Every triggered run performs fast
 feedback: test hygiene, root/UI typechecks, lint, both format checks, both builds,
 CI selection/gate and architecture/security tests, and focused changed-file tests. Vitest `related` follows
-static transitive imports for renderer source changes; changed test files run
-directly. A nonempty focused request finding no tests fails rather than silently
+static transitive imports for scoped source changes. Changed test files and
+affected tests across project boundaries run directly. A nonempty focused request finding no tests fails rather than silently
 accepting missing coverage. The fast lane does not install Java or run GUI fixtures.
 
 Every run also requires `npm run audit` (`npm audit --audit-level=high`) in fast
@@ -238,29 +238,37 @@ unvalidated changes when earlier runs are cancelled. Both SHAs must exist and th
 baseline must be an ancestor. A failed lookup, missing baseline, invalid/empty diff,
 unsupported record or unknown path selects full regression. Git's NUL-delimited
 `--no-renames --name-status` retains both rename endpoints, spaces and deletions;
-code deletions select full regression. There are no workflow-level path filters.
+code deletions select full regression. Routine pull requests to `remote-course-v2`
+compare the base tree with GitHub's checked-out merge-result tree. The event ref
+must be the PR merge ref and the merge commit must have the event base and head
+as its two parents in that order. Unknown events, mismatches, and unavailable
+history select full regression. There are no workflow-level path filters.
 
-| Change                                                                                                                        | Additional coverage                                                                           |
-| ----------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| Root/docs Markdown only                                                                                                       | Fast feedback                                                                                 |
-| Explicit renderer feature leaf or root test                                                                                   | Focused tests; native domain jobs as below                                                    |
-| Renderer imports crossing features                                                                                            | Transitive importer domains, including their native jobs                                      |
-| Apply, assignment, planning or execution tests/UI                                                                             | Apply and IPC/security/recovery on both native targets                                        |
-| Grading, reports, comments, dashboard or Review Import tests/UI                                                               | Grading, Apply, IPC/security/recovery and credential-free signing tests on both targets       |
-| Migration, schemas, course/faculty management, authorization, Git, tokens, IPC or reconciliation                              | Complete native migration target plus Apply, grading, IPC/security/recovery and signing tests |
-| Workflow-generation/GUI tests                                                                                                 | Real JavaFX fixtures, plus applicable native jobs                                             |
-| Backend source, shared renderer, fixtures/helpers, dependencies, configuration, CI tooling/workflows, unknown or deleted code | Full regression                                                                               |
+| Change                                                                                                                              | Additional coverage                                                                           |
+| ----------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| Root/docs Markdown only                                                                                                             | Fast feedback                                                                                 |
+| Explicit renderer feature leaf or root test                                                                                         | Focused tests; native domain jobs as below                                                    |
+| Renderer imports crossing features                                                                                                  | Transitive importer domains, including their native jobs                                      |
+| Apply, assignment, planning or execution tests/UI                                                                                   | Apply and IPC/security/recovery on both native targets                                        |
+| Grading, reports, comments, dashboard or Review Import tests/UI                                                                     | Grading, Apply, IPC/security/recovery and credential-free signing tests on both targets       |
+| Migration, schemas, course/faculty management, authorization, Git, tokens, IPC or reconciliation                                    | Complete native migration target plus Apply, grading, IPC/security/recovery and signing tests |
+| Workflow-generation/GUI tests                                                                                                       | Real JavaFX fixtures, plus applicable native jobs                                             |
+| Grade-preview, planning or reporting backend leaf on a development PR                                                               | Focused tests and the relevant native domain jobs. CLI consumers also select root regression  |
+| Other backend source, shared renderer, fixtures/helpers, dependencies, configuration, CI tooling/workflows, unknown or deleted code | Full regression                                                                               |
 
-The initial allowlist is deliberately small. Backend production changes still
-select full regression because generated Electron bridges, CLI composition and
-shared services cross package/domain boundaries. Do not add a narrow backend rule
-without testing those consumers. Renderer import traversal includes static/dynamic
-literal TypeScript imports/re-exports and CSS imports; shared importers and untraceable computed renderer imports select full
-regression. The App/AppRoutes/main composition roots are tested through Vitest's
-related graph without treating composition alone as a native domain change.
+The backend allowlist is scoped to development PRs. Push validation keeps full
+regression for backend changes. The dependency traversal follows transitive local
+imports, re-exports, and literal Electron bridge entry paths. Shared, generated
+bridge, or otherwise unclassified production consumers select full regression.
+Computed backend test imports require the complete suite for their project when
+a source change could affect them. The
+App/AppRoutes/main composition roots are covered through the related test graph.
+Scoped PRs always run native IPC/security/recovery and credential-free signing on
+both native platforms, including documentation-only PRs.
 
-Full regression runs for **every PR**, pushes to `master` or `release/**`, and
-`workflow_dispatch` with `full_regression: true` (the default). It retains complete
+Full regression runs for pull requests outside the development scope, pushes to
+`master` or `release/**`, and `workflow_dispatch` with `full_regression: true` (the
+default). It retains complete
 root/UI suites (UI split into three independent shards), real
 JavaFX fixtures, and native macOS arm64/Windows x64 Apply, grading, security,
 credential-free signing and `npm run test:migration`. Native jobs verify OS and
@@ -289,12 +297,13 @@ repository administration. Until an administrator requires `CI required` (and
 removes obsolete required job names), the workflow cannot prevent direct pushes
 or merges that disregard CI. Workflow edits themselves still need trusted review.
 
-The repository default branch is **`master`**. GitHub schedules execute the default
-branch workflow/commit; this branch adds no schedule and makes no claim of
-scheduled validation of `remote-course-v2`. Use explicit dispatch with
-`--ref remote-course-v2` for branch acceptance. Dispatch availability depends on
-GitHub registering the workflow from the default branch; report API rejection
-rather than changing `master` or pretending a push is manual acceptance. See
+The repository default branch is **`master`**. Scheduled workflows run from
+that branch. The nightly trigger in #121 is reviewed separately on `master`.
+It dispatches this workflow on the latest `remote-course-v2` with
+`full_regression: true`. The corresponding manual command is
+`gh workflow run ci.yml --ref remote-course-v2 -f full_regression=true`.
+The required job report records the tested SHA and job results and durations.
+Review nightly failures in the next maintenance iteration. See
 [GitHub event rules](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows).
 
 ### CI performance evidence

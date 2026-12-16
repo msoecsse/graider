@@ -61,6 +61,50 @@ describe("conservative CI selection", () => {
       ]
     ).toBe(true);
   });
+  it("limits a development PR to its independent backend and mandatory native suites", () => {
+    const file = "src/planning/operation-ordering.ts";
+    const result = selectChanges(
+      [{ status: "M", path: file }],
+      ["tests/unit/planning/operation-ordering.test.ts"],
+      true
+    );
+    expect(result.related).toEqual([file]);
+    expect(result.jobs).toEqual({
+      root: false,
+      ui: false,
+      gui: false,
+      apply: true,
+      grading: false,
+      safety: true,
+      signing: true,
+      migration: false
+    });
+    expect(selectChanges([{ status: "M", path: file }]).jobs).toEqual(fullSelection("push").jobs);
+  });
+  it("runs native security and signing on a documentation-only development PR", () => {
+    const result = selectChanges([{ status: "M", path: "README.md" }], [], true);
+    expect(REGRESSION_JOBS.filter((job) => result.jobs[job])).toEqual(["safety", "signing"]);
+  });
+  it("adds root regression for CLI consumers and runs cross-project tests directly", () => {
+    const result = selectChanges(
+      [{ status: "M", path: "src/grade-preview/grade-preview-models.ts" }],
+      [
+        "src/cli/commands/assignment.command.ts",
+        "ui/src/grade-preview/GradePreviewPage.tsx",
+        "ui/src/grade-preview/GradePreviewPage.test.tsx"
+      ],
+      true
+    );
+    expect(result.jobs.root).toBe(true);
+    expect(result.jobs.grading).toBe(true);
+    expect(result.jobs.ui).toBe(false);
+    expect(result.related).toContain("ui/src/grade-preview/GradePreviewPage.test.tsx");
+  });
+  it("fails full for a changed backend with an unknown or generated bridge consumer", () => {
+    const change = { status: "M", path: "src/reporting/report-writer.ts" };
+    for (const consumer of ["ui/electron/reportService.ts", "ui/scripts/build-template-sync.mjs"])
+      expect(selectChanges([change], [consumer], true).jobs).toEqual(fullSelection("bridge").jobs);
+  });
   it("includes transitive cross-feature importer domains", () => {
     expect(
       selectChanges(
@@ -149,6 +193,15 @@ describe("required CI gate", () => {
     expect(workflow.on.workflow_dispatch).toBeDefined();
     expect(workflow.jobs.required?.if).toBe("${{ always() }}");
     expect(workflow.jobs.fast?.if).toBeUndefined();
+    expect(workflow.jobs.fast?.steps).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: "Mandatory dependency security audit",
+          run: "npm run audit",
+          if: "${{ always() }}"
+        })
+      ])
+    );
     expect(
       workflow.jobs.fast?.steps?.some((step) => step.run?.includes("tests/architecture"))
     ).toBe(true);

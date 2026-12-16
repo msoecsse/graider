@@ -40,6 +40,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -47,6 +49,7 @@ jobs:
       - name: Install selector tooling without native install hooks
         run: npm ci --ignore-scripts
       - name: Find last successful development baseline
+        if: ${{ github.event_name != 'pull_request' }}
         id: baseline
         uses: actions/github-script@v7
         with:
@@ -360,4 +363,4 @@ jobs:
         with:
           script: |-
             const {data} = await github.rest.actions.listJobsForWorkflowRun({owner: context.repo.owner, repo: context.repo.repo, run_id: context.runId, per_page: 100});
-            await core.summary.addHeading('Job durations').addTable([['Job', 'Result', 'Seconds'], ...data.jobs.map(j => [j.name, j.conclusion || j.status, j.started_at && j.completed_at ? String(Math.round((Date.parse(j.completed_at)-Date.parse(j.started_at))/1000)) : 'pending'])]).write();
+            await core.summary.addHeading('Tested commit').addCodeBlock(context.sha).addHeading('Job results and durations').addTable([['Job', 'Result', 'Seconds'], ...data.jobs.map(j => [j.name, j.conclusion || j.status, j.started_at && j.completed_at ? String(Math.round((Date.parse(j.completed_at)-Date.parse(j.started_at))/1000)) : 'pending'])]).write();
