@@ -1975,13 +1975,20 @@ describe("DashboardPage", () => {
         })
     );
 
+    const startupRefresh = createDeferred<CombinedDashboardResult>();
     mockGraiderUI({
+      refreshDashboard: vi.fn(() => startupRefresh.promise),
       listCourseFolders: vi.fn().mockResolvedValue([COURSE_FOLDER]),
       refreshCourseFolder
     });
     renderWithProviders(<DashboardPage />);
 
-    fireEvent.click(await screen.findByRole("button", { name: `Refresh ${COURSE_FOLDER.path}` }));
+    const button = await screen.findByRole("button", { name: `Refresh ${COURSE_FOLDER.path}` });
+    await waitFor(() => expect(button).toBeDisabled());
+    startupRefresh.resolve(createCombinedDashboardResult([]));
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+    expect(refreshCourseFolder).toHaveBeenCalledWith(COURSE_FOLDER.id);
 
     expect(await screen.findByText("Refreshing...")).toBeInTheDocument();
     resolveRefresh(createDashboardResult());
