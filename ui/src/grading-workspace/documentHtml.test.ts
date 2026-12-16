@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import DOMPurify from "dompurify";
 import { describe, expect, it, vi } from "vitest";
 import { sanitizeDocumentHtml, findDocumentMatches } from "./documentHtml";
 import { convertDocx } from "./docxConversion";
@@ -37,6 +38,17 @@ describe("local DOCX conversion and sanitization", () => {
     expect(container.querySelectorAll("img")).toHaveLength(1);
     expect(html).not.toMatch(/https:|file:|svg\+xml/u);
     expect(container).toHaveTextContent("Safe");
+  });
+  it("renders no markup when the sanitizer cannot produce a document fragment", () => {
+    const fragmentSanitizer: {
+      sanitize(input: string, options: { RETURN_DOM_FRAGMENT: true }): DocumentFragment | null;
+    } = DOMPurify;
+    const sanitize = vi.spyOn(fragmentSanitizer, "sanitize").mockReturnValueOnce(null);
+    try {
+      expect(sanitizeDocumentHtml("<p>Unparsed document</p>")).toBe("");
+    } finally {
+      sanitize.mockRestore();
+    }
   });
   it("finds repeated matches and keeps selectable text in the DOM", () => {
     const root = document.createElement("div");

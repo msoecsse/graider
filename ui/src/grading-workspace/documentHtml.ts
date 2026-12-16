@@ -39,6 +39,7 @@ export const sanitizeDocumentHtml = (html: string): string => {
     ALLOW_ARIA_ATTR: false,
     RETURN_DOM_FRAGMENT: true
   });
+  if (fragment === null) return "";
   fragment.querySelectorAll("img").forEach((image) => {
     if (!/^data:image\/(?:png|jpeg);base64,[a-z\d+/=]+$/iu.test(image.getAttribute("src") ?? ""))
       image.remove();
