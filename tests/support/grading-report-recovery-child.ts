@@ -7,6 +7,11 @@ import {
   OctokitGitHubClient,
   type OctokitRestClientLike
 } from "../../src/github/octokit-github-client.js";
+import { createGradingBulkReportPublicationService } from "../../ui/electron/gradingBulkReportPublicationService.js";
+import {
+  createGradingStudentReportPublicationService,
+  type GradingStudentReportPublicationDependencies
+} from "../../ui/electron/gradingStudentReportPublicationService.js";
 
 const CRASH_EXIT_CODE = 86;
 const HTTP_NOT_FOUND = 404;
@@ -16,16 +21,14 @@ const HTTP_OK = 200;
 const [root, boundary] = process.argv.slice(2);
 if (!root || !boundary) throw new Error("Synthetic recovery arguments required.");
 const load = createRequire(import.meta.url);
-const { createGradingStudentReportPublicationService } = load(
-  path.resolve("dist-electron/gradingStudentReportPublicationService.js")
-) as {
-  createGradingStudentReportPublicationService: (
-    dependencies: Record<string, unknown>
-  ) => (request: Record<string, string>) => Promise<unknown>;
-};
+// The backend bundle is generated for CI. The services above run via the test's tsx loader.
 const { gradingStudentReportPublicationBackend: backend } = load(
   path.resolve("dist-electron/gradingStudentReportPublicationBackend.cjs")
-) as { gradingStudentReportPublicationBackend: unknown };
+) as {
+  gradingStudentReportPublicationBackend: ReturnType<
+    GradingStudentReportPublicationDependencies["loadBackend"]
+  >;
+};
 const course = path.join(root, "course");
 const runtime = process.env.GRAIDER_MANAGED_COURSE_RUNTIME || course;
 const stateFile = path.join(runtime, ".graider/grading/27s1/lab04/state/jones.json");
@@ -150,13 +153,14 @@ const request = {
 };
 const result =
   boundary === "bulk"
-    ? await (
-        load(path.resolve("dist-electron/gradingBulkReportPublicationService.js")) as {
-          createGradingBulkReportPublicationService: (dependencies: {
-            publishOne: typeof service;
-          }) => (request: Record<string, unknown>) => Promise<unknown>;
+    ? await createGradingBulkReportPublicationService({
+        publishOne: async (request) => {
+          const result = await service(request, "publish");
+          if (result.status === "success" && "html" in result)
+            throw new Error("Expected a publication result from the recovery fixture.");
+          return result;
         }
-      ).createGradingBulkReportPublicationService({ publishOne: service })({
+      })({
         ...request,
         studentIds: [request.studentId]
       })

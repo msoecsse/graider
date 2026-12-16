@@ -12,10 +12,14 @@ import {
   syncTemplateUpdate,
   type InitializedTemplateSyncAnchors
 } from "../../../src/template-sync/template-sync.js";
-import { describeGitIntegration } from "../../support/git/integration-fixtures.js";
+import {
+  describeGitIntegration,
+  disableAmbientGitIdentity
+} from "../../support/git/integration-fixtures.js";
 import {
   setup,
   cleanup,
+  git,
   loadSaved,
   save,
   type Fixture
@@ -35,6 +39,7 @@ const EXPECTED_CLONES = 2;
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   await cleanup();
 });
 
@@ -176,8 +181,11 @@ describeGitIntegration("production receipt request budget", () => {
       };
       return { result, traffic };
     };
-    const baseline = await execute(await setup(), "baseline");
-    const success = await execute(await setup(), "receipt");
+    const baselineFixture = await setup();
+    await disableAmbientGitIdentity(baselineFixture.root);
+    const baseline = await execute(baselineFixture, "baseline");
+    const successFixture = await setup();
+    const success = await execute(successFixture, "receipt");
     const interruptedFixture = await setup();
     const interrupted = await execute(interruptedFixture, "receipt", true);
     const recovery = await execute(interruptedFixture, "receipt");
@@ -191,6 +199,11 @@ describeGitIntegration("production receipt request budget", () => {
     };
     expect(baseline.result, JSON.stringify(baseline)).toMatchObject({ status: "completed" });
     expect(success.result.status).toBe("completed");
+    await expect(
+      git(successFixture.studentRemote, "log", "-1", "--format=%an <%ae>%n%cn <%ce>", "main")
+    ).resolves.toBe(
+      "Graider <graider-bot@users.noreply.github.com>\nGraider <graider-bot@users.noreply.github.com>\n"
+    );
     expect(baseline.traffic).toEqual(normal);
     expect(success.traffic).toEqual(normal);
     expect(interrupted.result.status).toBe("completed_with_failures");
