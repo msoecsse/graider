@@ -22,7 +22,7 @@ import type {
 } from "./githubOAuthSession.js";
 import type { RemoteCourse } from "./remoteCourseTypes.js";
 import type { RemoteRepositoryReader } from "./githubRemoteRepositories.js";
-import type { gitIntegrationTiming } from "./gitIntegrationFixtures.js";
+import { removeGitFixture, type gitIntegrationTiming } from "./gitIntegrationFixtures.js";
 
 export const fixtureGit = async (cwd: string, args: string[]) => {
   const result = await exec(args, cwd);
@@ -57,9 +57,13 @@ sections:
   - id: "001"
     faculty: [jones]
 `;
-export const managedOperationalFixture = async (
-  timing?: ReturnType<typeof gitIntegrationTiming>
-) => {
+export const managedOperationalFixture = async ({
+  timing,
+  seedWriter
+}: {
+  timing?: ReturnType<typeof gitIntegrationTiming>;
+  seedWriter?: (root: string) => void;
+} = {}) => {
   const measure = <T>(name: string, operation: () => Promise<T>): Promise<T> =>
     timing ? timing.phase(name, operation) : operation();
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "graider-managed-transaction-"));
@@ -74,6 +78,12 @@ export const managedOperationalFixture = async (
   fs.mkdirSync(path.join(writer, "terms", "27s1"), { recursive: true });
   fs.writeFileSync(path.join(writer, "course.yml"), fixtureCourseYaml);
   fs.writeFileSync(path.join(writer, "terms", "27s1", "term.yml"), fixtureTermYaml);
+  try {
+    seedWriter?.(writer);
+  } catch (error) {
+    await removeGitFixture(root);
+    throw error;
+  }
   await git(writer, ["add", "."]);
   await git(writer, ["commit", "-m", "Initial"]);
   await git(writer, ["push", "origin", "main"]);
