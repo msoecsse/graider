@@ -8,6 +8,14 @@ const CI_WORKFLOW_PATH = path.resolve(".github/workflows/ci.yml");
 const LIVE_TEST_PATH = path.resolve("tests/live/octokit-github-client.live.test.ts");
 const SOURCE_ROOT = path.resolve("src");
 const PACKAGE_MANAGER_LOCK = path.resolve("package-lock.json");
+const SEMVER_PATCH_FLOORS = new Map([
+  ["5", "5.7.3"],
+  ["6", "6.3.2"],
+  ["7", "7.8.6"]
+]);
+const FIRST_UNAFFECTED_SEMVER_MAJOR = 8;
+const SEMVER_PACKAGE_PATH = /(?:^|\/)node_modules\/semver$/u;
+const STABLE_PACKAGE_VERSION = /^\d+\.\d+\.\d+$/u;
 const GITHUB_CLI_PATTERN = /\bgh\s/u;
 const LIVE_TEST_COMMAND_PATTERN = /npm run test:live|vitest run tests\/live/u;
 
@@ -127,6 +135,26 @@ describe("CI and dependency hardening", () => {
         ]) {
           expect(commands.indexOf(command)).toBeGreaterThan(preparation);
         }
+      }
+    }
+  );
+
+  it.each(["package-lock.json", "ui/package-lock.json"])(
+    "%s resolves semver versions patched for GHSA-rfgr-cjwv-66j6",
+    (filename) => {
+      const lock = JSON.parse(fs.readFileSync(path.resolve(filename), "utf8")) as {
+        packages: Record<string, { version?: string }>;
+      };
+      const packages = Object.entries(lock.packages).filter(([name]) =>
+        SEMVER_PACKAGE_PATH.test(name)
+      );
+      for (const [name, { version = "" }] of packages) {
+        const [major = ""] = version.split(".");
+        const floor = SEMVER_PATCH_FLOORS.get(major);
+        const patched = floor
+          ? version.localeCompare(floor, "en", { numeric: true }) >= 0
+          : Number(major) >= FIRST_UNAFFECTED_SEMVER_MAJOR;
+        expect(STABLE_PACKAGE_VERSION.test(version) && patched, `${name}@${version}`).toBe(true);
       }
     }
   );
