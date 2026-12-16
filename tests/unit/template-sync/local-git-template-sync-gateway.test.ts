@@ -1,5 +1,6 @@
 import {
   describeGitIntegration,
+  disableAmbientGitIdentity,
   removeGitFixture
 } from "../../support/git/integration-fixtures.js";
 import { execFile } from "node:child_process";
@@ -7,7 +8,7 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { createDugiteGitWorkspaceFactory } from "../../../src/git/dugite-git-workspace-context.js";
 import { LocalGitTemplateSyncGateway } from "../../../src/template-sync/local-git-template-sync-gateway.js";
 import { getTemplateSyncFailure } from "../../../src/template-sync/template-sync-failure.js";
@@ -68,7 +69,7 @@ const setup = async (
     `refs/heads/${studentDefaultBranch}`
   ]);
 
-  return { templateDirectory, studentDirectory, studentRemote, base, studentBase };
+  return { root, templateDirectory, studentDirectory, studentRemote, base, studentBase };
 };
 
 const gatewayFor = async (fixture: {
@@ -83,6 +84,7 @@ const gatewayFor = async (fixture: {
 };
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await Promise.all(temporaryDirectories.splice(0).map(removeGitFixture));
 });
 
@@ -422,6 +424,9 @@ describeGitIntegration("LocalGitTemplateSyncGateway", () => {
     await expect(git(fixture.studentDirectory, "rev-parse", "HEAD")).resolves.toBe(`${before}\n`);
     await expect(git(fixture.studentDirectory, "status", "--porcelain")).resolves.toBe("");
 
+    await git(fixture.studentDirectory, "config", "--unset", "user.name");
+    await git(fixture.studentDirectory, "config", "--unset", "user.email");
+    await disableAmbientGitIdentity(fixture.root);
     await gateway.prepareConflictBranch({
       templateRepository: template,
       studentRepository: student,
@@ -439,6 +444,17 @@ describeGitIntegration("LocalGitTemplateSyncGateway", () => {
     await expect(
       git(fixture.studentDirectory, "show", "graider/template-update-123456789abc:shared.txt")
     ).resolves.toBe("faculty edit\n");
+    await expect(
+      git(
+        fixture.studentRemote,
+        "log",
+        "-1",
+        "--format=%an <%ae>%n%cn <%ce>",
+        "graider/template-update-123456789abc"
+      )
+    ).resolves.toBe(
+      "Graider <graider-bot@users.noreply.github.com>\nGraider <graider-bot@users.noreply.github.com>\n"
+    );
     await expect(git(fixture.studentDirectory, "rev-parse", "main")).resolves.toBe(`${before}\n`);
     await expect(git(fixture.studentDirectory, "branch", "--show-current")).resolves.toBe("main\n");
     await expect(git(fixture.studentDirectory, "status", "--porcelain")).resolves.toBe("");

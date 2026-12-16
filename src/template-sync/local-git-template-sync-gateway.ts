@@ -25,8 +25,15 @@ import {
   type TemplateSyncFailureStage
 } from "./template-sync-failure.js";
 
-const TEMPLATE_UPDATE_MESSAGE = "Apply template update";
 import { receiptError, type TemplateSyncReceipt } from "./template-sync-receipt.js";
+
+const TEMPLATE_UPDATE_MESSAGE = "Apply template update";
+// Graider writes these commits on behalf of the update operation. Avoid copying
+// the faculty member's local Git identity or private email into student history.
+const TEMPLATE_UPDATE_AUTHOR = {
+  name: "Graider",
+  email: "graider-bot@users.noreply.github.com"
+} as const;
 
 const withFailureStage = async <T>(
   stage: TemplateSyncFailureStage,
@@ -245,6 +252,7 @@ export class LocalGitTemplateSyncGateway implements TemplateSyncGitGateway {
     try {
       commitSha = await this.options.studentWorkspace.commit({
         message: TEMPLATE_UPDATE_MESSAGE,
+        author: TEMPLATE_UPDATE_AUTHOR,
         allowEmpty: true
       });
     } catch (error: unknown) {
@@ -330,6 +338,7 @@ export class LocalGitTemplateSyncGateway implements TemplateSyncGitGateway {
         async () =>
           await this.options.studentWorkspace.commit({
             message: TEMPLATE_UPDATE_MESSAGE,
+            author: TEMPLATE_UPDATE_AUTHOR,
             allowEmpty: true
           })
       );
