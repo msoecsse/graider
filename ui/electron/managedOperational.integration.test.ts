@@ -33,7 +33,7 @@ import { IPC_CHANNELS } from "./ipc";
 import { saveStudentAccessPagesConfig } from "./studentAccessPagesConfigService";
 import type { RemoteRepositoryReader } from "./githubRemoteRepositories";
 import { applyAssignment } from "./assignmentApplyRunner";
-import type { AssignmentApplyRequest } from "./ipc";
+import type { AssignmentApplyRequest, AssignmentSetupRequest } from "./ipc";
 import type { ProcessRunner } from "./commandRunner";
 
 import { runManagedAssignmentApply } from "./assignmentApplyBackend";
@@ -69,8 +69,8 @@ const startGitIntegrationTiming = () => {
   };
 };
 let timing: ReturnType<typeof gitIntegrationTiming> | undefined;
-const fixture = async () => {
-  const f = await managedOperationalFixture(timing);
+const fixture = async (seedWriter?: (root: string) => void) => {
+  const f = await managedOperationalFixture({ timing, seedWriter });
   roots.push(f.root);
   remote.reader = f.reader;
   return f;
@@ -554,63 +554,71 @@ describe("course admin transaction inventory", () => {
       expect(f.clone).not.toHaveBeenCalled();
     }
   );
-  itGitIntegration(
-    "uses existing assignment create/edit/delete and roster validators in isolated transactions",
-    async () => {
-      timing = startGitIntegrationTiming();
-      const measured = timing.phase;
-      const f = await measured("fixture", fixture);
-      await measured("cutover", () => f.guard.cutover("registered"));
-      const { saveAssignmentSetup } = await import("./assignmentSetupService");
-      const { getAssignmentForEdit, saveAssignmentEdit } = await import("./assignmentEditService");
-      const { deleteAssignment } = await import("./assignmentDeleteService");
-      const { saveRoster } = await import("./rosterManagerService");
-      const { allowedCourseMutationPath } = await import("./courseMutationIpc");
-      const run = async (
-        channel: string,
-        fields: Record<string, unknown>,
-        mutate: (root: string) => unknown
-      ) =>
-        measured(channel, () =>
-          f.guard.run("registered", f.legacy, "new_mutation", async (context, input) =>
-            measured(`${channel}/transaction`, () =>
-              f.guard.transaction(
-                context,
-                input,
-                context.authoritativeCommit,
-                (file) => allowedCourseMutationPath(channel, fields, file),
-                async (root) => measured(`${channel}/domain`, async () => mutate(root)),
-                vi.fn()
-              )
+  const setup: Omit<AssignmentSetupRequest, "courseFolderPath"> = {
+    courseFolderId: "registered",
+    assignmentTitle: "Lab 1",
+    assignmentSlug: "lab01",
+    termCode: "27s1",
+    sectionIds: ["001"],
+    templateRepository: "",
+    templateBranch: "",
+    dueAt: "2027-06-15T23:59:00-05:00",
+    gradingEnabled: false,
+    points: null,
+    facultyOwner: "jones",
+    lmsAssignmentId: "",
+    gradingCategory: "labs",
+    requiredFiles: [],
+    rubric: [],
+    confirmed: true,
+    replaceExisting: false
+  };
+  const file = "terms/27s1/assignments/lab01/assignment.yml";
+
+  const courseAdminFixture = async (seedWriter?: (root: string) => void) => {
+    timing = startGitIntegrationTiming();
+    const measured = timing.phase;
+    const f = await measured("fixture", () => fixture(seedWriter));
+    await measured("cutover", () => f.guard.cutover("registered"));
+    const { allowedCourseMutationPath } = await import("./courseMutationIpc");
+    const run = async (
+      channel: string,
+      fields: Record<string, unknown>,
+      mutate: (root: string) => unknown
+    ) =>
+      measured(channel, () =>
+        f.guard.run("registered", f.legacy, "new_mutation", async (context, input) =>
+          measured(`${channel}/transaction`, () =>
+            f.guard.transaction(
+              context,
+              input,
+              context.authoritativeCommit,
+              (file) => allowedCourseMutationPath(channel, fields, file),
+              async (root) => measured(`${channel}/domain`, async () => mutate(root)),
+              vi.fn()
             )
           )
-        );
-      const setup = {
-        courseFolderId: "registered",
-        courseFolderPath: f.legacy,
-        assignmentTitle: "Lab 1",
-        assignmentSlug: "lab01",
-        termCode: "27s1",
-        sectionIds: ["001"],
-        templateRepository: "",
-        templateBranch: "",
-        dueAt: "2027-06-15T23:59:00-05:00",
-        gradingEnabled: false,
-        points: null,
-        facultyOwner: "jones",
-        lmsAssignmentId: "",
-        gradingCategory: "labs",
-        requiredFiles: [],
-        rubric: [],
-        confirmed: true,
-        replaceExisting: false
-      };
+        )
+      );
+    const expectPublished = async (count: number) => {
+      expect(f.push).toHaveBeenCalledTimes(count);
+      expect(await git(f.cache, ["status", "--porcelain"])).toBe("");
+      expect(await git(f.legacy, ["rev-parse", "HEAD"])).toBe(f.head);
+    };
+    return { f, measured, run, expectPublished };
+  };
+
+  itGitIntegration(
+    "publishes assignment setup and immediately applies its authoritative revision",
+    async () => {
+      const { f, measured, run, expectPublished } = await courseAdminFixture();
+      const { saveAssignmentSetup } = await import("./assignmentSetupService");
+      const request = { ...setup, courseFolderPath: f.legacy };
       expect(
-        await run(IPC_CHANNELS.saveAssignmentSetup, setup, (root) =>
-          saveAssignmentSetup({ ...setup, courseFolderPath: root })
+        await run(IPC_CHANNELS.saveAssignmentSetup, request, (root) =>
+          saveAssignmentSetup({ ...request, courseFolderPath: root })
         )
       ).toMatchObject({ status: "success", publication: { status: "success" } });
-      const file = "terms/27s1/assignments/lab01/assignment.yml";
       const publishedRevision = await git(f.cache, ["rev-parse", "HEAD"]);
       expect(publishedRevision).not.toBe(f.head);
       const applyRunner: ProcessRunner = vi.fn();
@@ -654,50 +662,67 @@ describe("course admin transaction inventory", () => {
       expect(applyRunner).not.toHaveBeenCalled();
       expect(runManagedAssignmentApply).toHaveBeenCalledOnce();
       expect(JSON.stringify(applied)).not.toContain("oauth-fixture-secret");
-      const original = getAssignmentForEdit(f.cache, file).model!;
-      expect(
-        await run(IPC_CHANNELS.saveAssignmentEdit, { assignmentFile: file }, (root) =>
-          saveAssignmentEdit({
-            ...original,
-            courseFolderId: "registered",
-            courseFolderPath: root,
-            confirmed: true,
-            lmsAssignmentId: original.lmsAssignmentId ?? "",
-            assignmentTitle: "Updated title"
-          })
-        )
-      ).toMatchObject({ status: "success", publication: { status: "success" } });
-      expect(
-        await run(IPC_CHANNELS.saveRoster, { termCode: "27s1", sectionId: "001" }, (root) =>
-          saveRoster({
-            courseFolderId: "registered",
-            courseFolderPath: root,
-            termCode: "27s1",
-            sectionId: "001",
-            rows: [
-              { studentId: "s1", githubUsername: "student", section: "001", status: "active" }
-            ],
-            faculty: ["jones"],
-            sourceKind: "manual_edit",
-            confirmed: true
-          })
-        )
-      ).toMatchObject({ status: "success", publication: { status: "success" } });
-      expect(
-        await run(IPC_CHANNELS.deleteAssignment, { assignmentFile: file }, (root) =>
-          deleteAssignment({
-            courseFolderId: "registered",
-            courseFolderPath: root,
-            assignmentFile: file,
-            confirmed: true
-          })
-        )
-      ).toMatchObject({ status: "success", publication: { status: "success" } });
-      expect(f.push).toHaveBeenCalledTimes(4);
-      expect(await git(f.cache, ["status", "--porcelain"])).toBe("");
-      expect(await git(f.legacy, ["rev-parse", "HEAD"])).toBe(f.head);
+      await expectPublished(1);
     }
   );
+
+  itGitIntegration("publishes assignment edits and deletion in isolated transactions", async () => {
+    const { saveAssignmentSetup } = await import("./assignmentSetupService");
+    const { f, run, expectPublished } = await courseAdminFixture((root) => {
+      expect(saveAssignmentSetup({ ...setup, courseFolderPath: root })).toMatchObject({
+        status: "success",
+        writtenFiles: [file]
+      });
+    });
+    const { getAssignmentForEdit, saveAssignmentEdit } = await import("./assignmentEditService");
+    const { deleteAssignment } = await import("./assignmentDeleteService");
+    const original = getAssignmentForEdit(f.cache, file).model!;
+    expect(
+      await run(IPC_CHANNELS.saveAssignmentEdit, { assignmentFile: file }, (root) =>
+        saveAssignmentEdit({
+          ...original,
+          courseFolderId: "registered",
+          courseFolderPath: root,
+          confirmed: true,
+          lmsAssignmentId: original.lmsAssignmentId ?? "",
+          assignmentTitle: "Updated title"
+        })
+      )
+    ).toMatchObject({ status: "success", publication: { status: "success" } });
+    expect(getAssignmentForEdit(f.cache, file).model?.assignmentTitle).toBe("Updated title");
+    expect(
+      await run(IPC_CHANNELS.deleteAssignment, { assignmentFile: file }, (root) =>
+        deleteAssignment({
+          courseFolderId: "registered",
+          courseFolderPath: root,
+          assignmentFile: file,
+          confirmed: true
+        })
+      )
+    ).toMatchObject({ status: "success", publication: { status: "success" } });
+    expect(fs.existsSync(path.join(f.cache, file))).toBe(false);
+    await expectPublished(2);
+  });
+
+  itGitIntegration("publishes a validated roster in an isolated transaction", async () => {
+    const { run, expectPublished } = await courseAdminFixture();
+    const { saveRoster } = await import("./rosterManagerService");
+    expect(
+      await run(IPC_CHANNELS.saveRoster, { termCode: "27s1", sectionId: "001" }, (root) =>
+        saveRoster({
+          courseFolderId: "registered",
+          courseFolderPath: root,
+          termCode: "27s1",
+          sectionId: "001",
+          rows: [{ studentId: "s1", githubUsername: "student", section: "001", status: "active" }],
+          faculty: ["jones"],
+          sourceKind: "manual_edit",
+          confirmed: true
+        })
+      )
+    ).toMatchObject({ status: "success", publication: { status: "success" } });
+    await expectPublished(1);
+  });
   it("rejects a dirty managed cache before cutover or mutation", async () => {
     const f = await fixture();
     fs.writeFileSync(path.join(f.cache, "untracked.txt"), "keep");
