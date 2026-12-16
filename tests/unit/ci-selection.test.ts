@@ -220,7 +220,10 @@ describe("required CI gate", () => {
   it("wires every optional job into the always-run gate without workflow path filters", () => {
     const workflow = parse(readFileSync(".github/workflows/ci.yml", "utf8")) as {
       on: { push: Record<string, unknown>; pull_request: unknown; workflow_dispatch: unknown };
-      jobs: Record<string, { needs?: string[]; if?: string; steps?: { run?: string }[] }>;
+      jobs: Record<
+        string,
+        { needs?: string[]; if?: string; steps?: { name?: string; run?: string }[] }
+      >;
     };
     expect(workflow.on.push.paths).toBeUndefined();
     expect(workflow.on.workflow_dispatch).toBeDefined();
@@ -241,15 +244,11 @@ describe("required CI gate", () => {
     expect(
       workflow.jobs.fast?.steps?.some((step) => step.run?.includes("src/security-boundary.test.ts"))
     ).toBe(true);
-    expect(workflow.jobs.safety?.steps).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          name: "Mandatory native credential and IPC mutation checks",
-          run: expect.stringContaining(
-            "electron/assignmentApplyRunner.test.ts electron/tokenResolver.test.ts electron/managedCourseMutationGuard.test.ts"
-          )
-        })
-      ])
+    const nativeSecurity = workflow.jobs.safety?.steps?.find(
+      (step) => step.name === "Mandatory native credential and IPC mutation checks"
+    );
+    expect(nativeSecurity?.run).toContain(
+      "electron/assignmentApplyRunner.test.ts electron/tokenResolver.test.ts electron/managedCourseMutationGuard.test.ts"
     );
     expect(workflow.jobs.required?.needs).toEqual(
       expect.arrayContaining(["select", "fast", ...REGRESSION_JOBS])
