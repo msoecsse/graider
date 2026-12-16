@@ -7,11 +7,18 @@ import {
   OctokitGitHubClient,
   type OctokitRestClientLike
 } from "../../src/github/octokit-github-client.js";
-import type {
-  BulkPublishGradingStudentReportsResult,
-  GradingBulkReportPublicationProgress
+import {
+  createGradingBulkReportPublicationService,
+  type BulkPublishGradingStudentReportsResult,
+  type GradingBulkReportPublicationProgress
 } from "../../ui/electron/gradingBulkReportPublicationService.js";
-import type { GradingStudentReportPublicationDependencies } from "../../ui/electron/gradingStudentReportPublicationService.js";
+import {
+  createGradingStudentReportPublicationService,
+  type GradingStudentReportPublicationDependencies
+} from "../../ui/electron/gradingStudentReportPublicationService.js";
+import { createLocalRepositoryCommitHistoryReader } from "../../ui/electron/localRepositoryCommitHistory.js";
+import { createLocalRepositoryHeadReader } from "../../ui/electron/localRepositoryHead.js";
+import { managedCourseOperation } from "../../ui/electron/managedCourseOperationContext.js";
 
 const CRASH_EXIT_CODE = 86;
 const HTTP_OK = 200;
@@ -26,18 +33,16 @@ const config = JSON.parse(fs.readFileSync(path.join(root, "batch.json"), "utf8")
   failures: Record<string, string>;
 };
 const load = createRequire(import.meta.url);
-const { createGradingStudentReportPublicationService } = load(
-  path.resolve("dist-electron/gradingStudentReportPublicationService.js")
-) as typeof import("../../ui/electron/gradingStudentReportPublicationService.js");
-const { createGradingBulkReportPublicationService } = load(
-  path.resolve("dist-electron/gradingBulkReportPublicationService.js")
-) as typeof import("../../ui/electron/gradingBulkReportPublicationService.js");
-const { managedCourseOperation } = load(
-  path.resolve("dist-electron/managedCourseOperationContext.js")
-) as typeof import("../../ui/electron/managedCourseOperationContext.js");
-const { readLocalRepositoryHead } = load(
-  path.resolve("dist-electron/localRepositoryHead.js")
-) as typeof import("../../ui/electron/localRepositoryHead.js");
+// CI generates backend bundles before tests; the Electron services run via tsx.
+const { createDugiteGitWorkspaceFactory } = load(
+  path.resolve("dist-electron/dugiteGitWorkspaceBackend.cjs")
+) as Pick<
+  typeof import("../../src/git/dugite-git-workspace-context.js"),
+  "createDugiteGitWorkspaceFactory"
+>;
+const gitWorkspace = createDugiteGitWorkspaceFactory();
+const readLocalRepositoryHead = createLocalRepositoryHeadReader(gitWorkspace);
+const readLocalRepositoryCommitHistory = createLocalRepositoryCommitHistoryReader(gitWorkspace);
 const { gradingStudentReportPublicationBackend: backend } = load(
   path.resolve("dist-electron/gradingStudentReportPublicationBackend.cjs")
 ) as {
@@ -157,6 +162,7 @@ const publishOne = async (
       failure === "stale_revision"
         ? Promise.resolve({ status: "success", submissionCommitSha: "stale-head" })
         : readLocalRepositoryHead(repositoryRoot),
+    readHistory: readLocalRepositoryCommitHistory,
     resolveToken: () => Promise.resolve({ status: "success", token: "synthetic-token" }),
     provideClient: () => client,
     extractDocuments: () => Promise.resolve([])
