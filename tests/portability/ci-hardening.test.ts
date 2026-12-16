@@ -125,7 +125,12 @@ describe("CI and dependency hardening", () => {
             ? setup.runs.steps.map((entry) => entry.run ?? "")
             : [step.run ?? ""]
         );
-        const installation = commands.indexOf("npm ci --prefix ui");
+        const rootInstall = filename === "ci.yml" ? "npm run ci:install" : "npm ci";
+        const uiInstall =
+          filename === "ci.yml" ? "npm run ci:install -- --prefix ui" : "npm ci --prefix ui";
+        const installation = commands.indexOf(uiInstall);
+        expect(commands.indexOf(rootInstall)).toBeGreaterThanOrEqual(0);
+        expect(commands.indexOf(rootInstall)).toBeLessThan(installation);
         const preparation = commands.indexOf("npm run build:electron-backends");
         expect(installation).toBeGreaterThanOrEqual(0);
         expect(preparation).toBeGreaterThan(installation);
