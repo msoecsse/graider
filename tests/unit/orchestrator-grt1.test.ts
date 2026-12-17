@@ -1,5 +1,6 @@
 /** Standalone transport tests; no VM, credentials, source capture or runner authority. */
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -45,13 +46,13 @@ let receiverOrdinal = 0;
 afterEach(async () => {
   const began = performance.now();
   for (const child of children.splice(0)) child.kill();
-  await Promise.all(
-    temporary.splice(0).map(async (directory) => rm(directory, { recursive: true, force: true }))
-  );
   for (const timing of timedReceivers.splice(0)) {
     clearTimeout(timing.timer);
     timing.report();
   }
+  await Promise.all(
+    temporary.splice(0).map(async (directory) => rm(directory, { recursive: true, force: true }))
+  );
   if (performance.now() - began >= TIMING_SNAPSHOT_MS)
     console.info("GRT1 teardown timing", JSON.stringify({ elapsedMs: performance.now() - began }));
   vi.useRealTimers();
@@ -90,19 +91,54 @@ function fixture(sizes = [0, SMALL_BYTES, MAX_FILE, 1, CHUNK + 1]) {
   };
   return { files, data, manifest, source };
 }
+const CHILD_STARTUP_STAGES = [
+  "pythonEntered",
+  "harnessImports",
+  "guestImported",
+  "receiverCreated",
+  "readyFlushed"
+] as const;
+
+function readChildStartup(file: string, began: number): Record<string, number> {
+  try {
+    const values = readFileSync(file, "ascii").trim().split(/\r?\n/gu);
+    return Object.fromEntries(
+      CHILD_STARTUP_STAGES.flatMap((stage, index) => {
+        const value = values[index] ?? "";
+        return /^\d+$/u.test(value) && Number.isSafeInteger(Number(value))
+          ? [[stage, Number(value) - began]]
+          : [];
+      })
+    );
+  } catch {
+    // The child may never have reached its first statement.
+    return {};
+  }
+}
+
 async function receiver(
   mutation = "",
   uncertain = false
 ): Promise<Transport & { root: string; child: ChildProcessWithoutNullStreams }> {
   const began = performance.now();
+  const beganWallClock = Date.now();
   const ordinal = ++receiverOrdinal;
+  let timingFile: string | undefined;
   const marks: Record<string, number> = {};
   const exchanges: Record<string, { count: number; elapsedMs: number; maximumMs: number }> = {};
   let pending: string | undefined;
   const report = () => {
     console.info(
       "GRT1 receiver timing",
-      JSON.stringify({ ordinal, elapsedMs: performance.now() - began, marks, pending, exchanges })
+      JSON.stringify({
+        ordinal,
+        elapsedMs: performance.now() - began,
+        marks,
+        pending,
+        exchanges,
+        childStartupMs:
+          timingFile === undefined ? undefined : readChildStartup(timingFile, beganWallClock)
+      })
     );
   };
   timedReceivers.push({ timer: setTimeout(report, TIMING_SNAPSHOT_MS), report });
@@ -146,6 +182,8 @@ async function receiver(
   const root = await mkdtemp(path.join(tmpdir(), "graider-grt1-test-"));
   marks.workspaceMs = performance.now() - began;
   temporary.push(root);
+  if (process.env.GRAIDER_GRT1_PROFILE === "1")
+    timingFile = path.join(root, "fixture-startup-timing.txt");
   const helper = fileURLToPath(
     new URL("../../scripts/orchestrator/grt1/guest.py", import.meta.url)
   );
@@ -156,7 +194,15 @@ async function receiver(
   const spawnBegan = performance.now();
   const child = spawn(
     process.platform === "win32" ? "python" : "python3",
-    ["-I", "-B", harness, helper, root, mutation],
+    [
+      "-I",
+      "-B",
+      harness,
+      helper,
+      root,
+      mutation,
+      ...(timingFile === undefined ? [] : [timingFile])
+    ],
     {
       stdio: "pipe",
       env: {

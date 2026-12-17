@@ -1,12 +1,30 @@
 """Deterministic tests only. Never included in the reviewed guest image."""
+import sys
+import time
+
+NANOSECONDS_PER_MILLISECOND = 1_000_000
+entered_ms = time.time_ns() // NANOSECONDS_PER_MILLISECOND
+timing_file = sys.argv[4] if len(sys.argv) > 4 else None
+
+
+def record_startup(timestamp_ms=None):
+    if timing_file is not None:
+        if timestamp_ms is None:
+            timestamp_ms = time.time_ns() // NANOSECONDS_PER_MILLISECOND
+        with open(timing_file, "a", encoding="ascii") as output:
+            output.write(f"{timestamp_ms}\n")
+
+
+record_startup(entered_ms)
 import importlib.util
 import os
-import sys
+record_startup()
 
 spec = importlib.util.spec_from_file_location("fixed_grt1", sys.argv[1])
 guest = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(guest)
-root, mutation = sys.argv[2:]
+record_startup()
+root, mutation = sys.argv[2:4]
 # Load a fixed test-only filesystem double by an explicit adjacent path.
 fs_spec = importlib.util.spec_from_file_location("kernel_double", os.path.join(os.path.dirname(__file__), "filesystem.py"))
 fs = importlib.util.module_from_spec(fs_spec)
@@ -17,9 +35,11 @@ if mutation == "workspace-full":
 guest.os = kernel
 guest.guest_usage = lambda receiver: (0, 0, 0, 0, 0)
 receiver = guest.Receiver(root)
+record_startup()
 incoming, outgoing = sys.stdin.buffer, sys.stdout.buffer
 outgoing.write(f"GRT1 READY {guest.PROFILE}\n".encode())
 outgoing.flush()
+record_startup()
 active = True
 try:
     while active:
