@@ -244,40 +244,45 @@ must be the PR merge ref and the merge commit must have the event base and head
 as its two parents in that order. Unknown events, mismatches, and unavailable
 history select full regression. There are no workflow-level path filters.
 
-Development pushes retain their existing broad native domain checks, with full
-regression for backend and shared changes. Scoped development PRs use the test
-files affected by the diff and transitive import graph.
+Development pushes retain their existing broad macOS domain checks. Scoped
+development PRs use the test files affected by the diff and the transitive
+import graph. Every scoped PR retains the macOS credential, IPC mutation, and
+credential-free signing checks. Fast feedback retains the architecture,
+renderer trust boundary, and dependency audit checks on every change.
 
-| Development PR change                                                                                                                          | Additional coverage                                                                                   |
-| ---------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| Root/docs Markdown only                                                                                                                        | Fast feedback and mandatory native security and signing                                               |
-| Explicit renderer feature leaf or root test                                                                                                    | Exact changed and dependent tests                                                                     |
-| Grade-preview, planning or reporting backend leaf                                                                                              | Exact dependent tests. CLI consumers also select root checks and native suites that exercise the CLI. |
-| Affected test present in a native suite                                                                                                        | Run that test on both native targets with the suite's existing settings                               |
-| Shared, generated production bridge, unclassified consumer, fixtures/helpers, dependencies, configuration, CI tooling, unknown or deleted code | Full regression                                                                                       |
+Development Windows coverage follows affected tests. The selector traces
+filesystem and path APIs, bundled Git, subprocesses, Windows platform
+branches, Electron main-process and bridge code, and Windows packaging changes.
+It uses changed tests and identifiable tests that consume changed production
+code. Renderer references to Electron IPC types do not select native coverage
+by themselves. When Windows impact is identifiable, the Windows x64 job runs
+the affected test files plus credential and IPC mutation checks. It reuses the
+native suite working directories, worker limits, grading environments, and
+GRT1 test order. Windows installer and preview workflows keep their existing
+packaging checks.
+
+Documentation and changes with identifiable tests and no platform boundary
+skip Windows on development CI. Dependency and CI changes, code deletions,
+untraceable impact, and comparisons with insufficient evidence retain
+conservative complete Windows coverage. Shared code can require full Linux and
+macOS coverage while Windows runs the identifiable affected tests.
 
 The dependency graph follows transitive local imports, re-exports, and literal
 Electron bridge entry paths. Source changes include tests with computed imports
-as possible consumers. A scoped production leaf without an identifiable test
-or CLI consumer selects full regression. The App/AppRoutes/main composition
-roots are followed through to their affected tests.
-
-The native selector reads the Vitest filters from the existing workflow
-commands and the permanent migration scripts. Scoped job steps intersect those
-filters with the concrete affected test paths. The full mode passes the
-complete suite filters to Vitest. An unclassified native command selects full
-regression. Native credential handling, IPC mutation guards, and
-credential-free signing run on both platforms for every scoped PR. The
-remaining native integration and performance suites run for affected tests or
-full regression.
+as possible consumers in ordinary regression selection. A scoped production
+leaf without an identifiable test or CLI consumer selects full regression.
+The App/AppRoutes/main composition roots are followed through to their affected
+tests. The native selector reads Vitest filters from the workflow commands and
+permanent migration scripts. An unclassified native command selects full
+regression.
 
 Fast feedback builds the backend bridges before typechecking and reuses those
 generated files for the prepared UI build in the same job.
 
-Full regression runs for pull requests outside the development scope, pushes to
-`master` or `release/**`, and `workflow_dispatch` with `full_regression: true` (the
-default). It retains complete
-root/UI suites (UI split into three independent shards), real
+Full nightly and release validation runs for pull requests outside the development
+scope, pushes to `master` or `release/**`, and `workflow_dispatch` with
+`full_regression: true` (the default and the mode used by the nightly trigger). It
+retains complete root/UI suites (UI split into three independent shards), real
 JavaFX fixtures, and native macOS arm64/Windows x64 Apply, grading, security,
 credential-free signing and `npm run test:migration`. Native jobs verify OS and
 architecture. Typechecks run once in fast feedback; platform-independent compiler
@@ -295,7 +300,9 @@ IDs; separate packaging/signing workflows are unchanged.
 Require the stable **`CI required`** status in branch protection/rulesets. It runs
 with `always()` and explicitly requires selector/fast success and success from
 every selected job/matrix. Failed, cancelled, missing and unexpectedly skipped
-jobs fail the gate. Only explicitly unselected jobs may be skipped. Requiring an
+jobs fail the gate. The gate checks that the native matrix matches the selected
+Windows mode and requires the focused Windows result whenever selected. Only
+explicitly unselected jobs may be skipped. Requiring an
 optional job alone is insufficient because GitHub treats skipped jobs as success.
 There are deterministic gate tests covering these cases.
 

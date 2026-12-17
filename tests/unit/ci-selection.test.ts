@@ -5,6 +5,7 @@ import { matchingNativeTests, nativeJobsForTests } from "../../scripts/ci/native
 import {
   fullSelection,
   gateFailures,
+  nativeMatrix,
   parseChanges,
   REGRESSION_JOBS,
   selectChanges
@@ -45,7 +46,7 @@ describe("conservative CI selection", () => {
     "ui/src/test/setup.ts"
   ])("fails full for shared/backend/configuration/unknown input %s", (file) => {
     expect(Object.values(selectChanges([{ status: "M", path: file }]).jobs)).toEqual(
-      REGRESSION_JOBS.map(() => true)
+      REGRESSION_JOBS.map((job) => job !== "windows")
     );
   });
   it.each([
@@ -79,7 +80,8 @@ describe("conservative CI selection", () => {
       grading: false,
       safety: true,
       signing: true,
-      migration: false
+      migration: false,
+      windows: false
     });
     expect(selectChanges([{ status: "M", path: file }]).jobs).toEqual(fullSelection("push").jobs);
   });
@@ -140,10 +142,10 @@ describe("conservative CI selection", () => {
       "D\0ui/src/migration-review/old name.tsx\0A\0ui/src/roster-manager/new name.tsx\0"
     );
     expect(changes).toHaveLength(2);
-    expect(Object.values(selectChanges(changes).jobs)).not.toContain(false);
-    expect(
-      Object.values(selectChanges([{ status: "D", path: "tests/unit/simple.test.ts" }]).jobs)
-    ).not.toContain(false);
+    expect(selectChanges(changes).windowsFull).toBe(true);
+    expect(selectChanges([{ status: "D", path: "tests/unit/simple.test.ts" }]).windowsFull).toBe(
+      true
+    );
   });
   it.each(["M\0file", "R100\0old\0new\0", "X\0file\0", "M\0\0"])(
     "rejects unreliable diff data %j",
@@ -158,8 +160,10 @@ describe("conservative CI selection", () => {
 
 describe("required CI gate", () => {
   const selected = {
-    ...Object.fromEntries(REGRESSION_JOBS.map((job) => [job, "true"])),
-    scoped: "false"
+    ...Object.fromEntries(REGRESSION_JOBS.map((job) => [job, String(job !== "windows")])),
+    scoped: "false",
+    windows_full: "true",
+    native_matrix: nativeMatrix(true)
   };
   const successful = Object.fromEntries(
     ["select", "fast", ...REGRESSION_JOBS].map((job) => [job, { result: "success" }])
@@ -175,7 +179,12 @@ describe("required CI gate", () => {
   it("accepts only deliberately unselected skips", () => {
     expect(
       gateFailures(
-        { ...selected, migration: "false" },
+        {
+          ...selected,
+          migration: "false",
+          windows_full: "false",
+          native_matrix: nativeMatrix(false)
+        },
         { ...successful, migration: { result: "skipped" } }
       )
     ).toEqual([]);
@@ -192,6 +201,8 @@ describe("required CI gate", () => {
       Object.entries(selection.jobs).map(([job, value]) => [job, String(value)])
     );
     outputs.scoped = "false";
+    outputs.windows_full = "false";
+    outputs.native_matrix = nativeMatrix(false);
     const results = {
       ...Object.fromEntries(REGRESSION_JOBS.map((job) => [job, { result: "skipped" }])),
       select: { result: "success" },
@@ -208,6 +219,29 @@ describe("required CI gate", () => {
     );
     expect(gateFailures({ ...selected, scoped: "true", safety: "false" }, successful)).toContain(
       "safety: mandatory for scoped PRs"
+    );
+  });
+  it.each(["skipped", "failure", "cancelled", undefined])(
+    "refuses focused Windows coverage with result %s",
+    (result) => {
+      const scoped = {
+        ...selected,
+        windows_full: "false",
+        native_matrix: nativeMatrix(false),
+        windows: "true"
+      };
+      const results = { ...successful };
+      if (result === undefined) delete results.windows;
+      else results.windows = { result };
+      expect(gateFailures(scoped, results)).toEqual([`windows: ${result ?? "missing"}`]);
+    }
+  );
+  it("rejects missing or inconsistent native matrix coverage", () => {
+    expect(gateFailures({ ...selected, native_matrix: nativeMatrix(false) }, successful)).toContain(
+      "native_matrix: does not match Windows coverage"
+    );
+    expect(gateFailures({ ...selected, migration: "false" }, successful)).toContain(
+      "migration: mandatory for full Windows CI"
     );
   });
   it("rejects a failed selector or missing fast path", () => {
@@ -238,6 +272,12 @@ describe("required CI gate", () => {
           if: "${{ always() }}"
         })
       ])
+    );
+    expect(workflow.jobs.windows?.steps).toContainEqual(
+      expect.objectContaining({
+        name: "Run affected platform-sensitive tests",
+        run: "node --import tsx scripts/ci/focused.ts --windows"
+      })
     );
     expect(
       workflow.jobs.fast?.steps?.some((step) => step.run?.includes("tests/architecture"))

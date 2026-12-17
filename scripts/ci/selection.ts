@@ -7,7 +7,8 @@ export const REGRESSION_JOBS = [
   "grading",
   "safety",
   "signing",
-  "migration"
+  "migration",
+  "windows"
 ] as const;
 export type RegressionJob = (typeof REGRESSION_JOBS)[number];
 export interface Change {
@@ -20,18 +21,22 @@ export interface Selection {
   reasons: string[];
   related: string[];
   nativeRelated: string[];
+  windowsFull: boolean;
+  windowsRelated: string[];
 }
 
 export function fullSelection(reason: string): Selection {
   return {
     scoped: false,
-    jobs: Object.fromEntries(REGRESSION_JOBS.map((job) => [job, true])) as Record<
+    jobs: Object.fromEntries(REGRESSION_JOBS.map((job) => [job, job !== "windows"])) as Record<
       RegressionJob,
       boolean
     >,
     reasons: [reason],
     related: [],
-    nativeRelated: []
+    nativeRelated: [],
+    windowsFull: true,
+    windowsRelated: []
   };
 }
 
@@ -73,13 +78,16 @@ export function selectChanges(
     >,
     reasons: [],
     related: [],
-    nativeRelated: []
+    nativeRelated: [],
+    windowsFull: true,
+    windowsRelated: []
   };
   if (scopedPullRequest) {
     selection.jobs.safety = true;
     selection.jobs.signing = true;
     selection.reasons.push("Required native PR security and credential-free signing");
   }
+  selection.windowsFull = false;
   const backendChanged = scopedPullRequest && changes.some(({ path }) => backendLeaf.test(path));
   for (const change of changes) {
     const file = change.path;
@@ -158,6 +166,15 @@ export function gateFailures(
   results: Record<string, { result: string }>
 ): string[] {
   const failures: string[] = [];
+  if (selection.windows_full !== "true" && selection.windows_full !== "false")
+    failures.push("windows_full: invalid selection");
+  if (selection.native_matrix !== nativeMatrix(selection.windows_full === "true"))
+    failures.push("native_matrix: does not match Windows coverage");
+  if (selection.windows_full === "true") {
+    for (const job of ["apply", "grading", "safety", "signing", "migration"])
+      if (selection[job] !== "true") failures.push(`${job}: mandatory for full Windows CI`);
+    if (selection.windows !== "false") failures.push("windows: overlaps full Windows CI");
+  }
   if (selection.scoped !== "true" && selection.scoped !== "false")
     failures.push("scoped: invalid selection");
   if (selection.scoped === "true")
@@ -180,4 +197,11 @@ export function gateFailures(
       failures.push(`${job}: invalid selection`);
   }
   return failures;
+}
+
+export function nativeMatrix(windows: boolean): string {
+  const include = [{ runner: "macos-15", architecture: "arm64", target: "macOS arm64" }];
+  if (windows)
+    include.push({ runner: "windows-latest", architecture: "x64", target: "Windows x64" });
+  return JSON.stringify({ include });
 }

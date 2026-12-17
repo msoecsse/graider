@@ -3,7 +3,14 @@ import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import ts from "typescript";
 import { nativeJobsForTests } from "./native-tests.js";
-import { fullSelection, parseChanges, selectChanges, type Selection } from "./selection.js";
+import {
+  fullSelection,
+  nativeMatrix,
+  parseChanges,
+  selectChanges,
+  type Selection
+} from "./selection.js";
+import { canTraceWindowsImpact, runtimeSpecifiers, windowsImpact } from "./windows-selection.js";
 
 interface Event {
   number?: number;
@@ -57,6 +64,7 @@ function hasUntraceableImport(node: ts.Node): boolean {
 
 function transitiveImporters(changed: string[]): {
   importerSets: Map<string, Set<string>>;
+  dependencies: Map<string, string[]>;
   opaqueTests: string[];
   cliTests: string[];
 } {
@@ -72,7 +80,9 @@ function transitiveImporters(changed: string[]): {
   )
     .split("\0")
     .filter((file) => /\.(tsx?|[cm]?js|css)$/.test(file));
+  const trackedFiles = new Set(files);
   const reverse = new Map<string, string[]>();
+  const dependencies = new Map<string, string[]>();
   const opaqueTests: string[] = [];
   const sourceChanged = changed.some((file) => !/\.test\.tsx?$/.test(file));
   const options: ts.CompilerOptions = {
@@ -84,11 +94,12 @@ function transitiveImporters(changed: string[]): {
   for (const file of files) {
     const source = readFileSync(file, "utf8");
     const css = file.endsWith(".css");
+    const syntax = css ? undefined : ts.createSourceFile(file, source, ts.ScriptTarget.Latest);
     if (
-      !css &&
+      syntax &&
       /^(src\/|tests\/|ui\/(src|electron|scripts)\/)/.test(file) &&
       source.includes("import") &&
-      hasUntraceableImport(ts.createSourceFile(file, source, ts.ScriptTarget.Latest))
+      hasUntraceableImport(syntax)
     ) {
       if (/\.test\.tsx?$/.test(file) && !file.startsWith("ui/src/")) {
         // Include opaque test consumers when the change can affect production imports.
@@ -104,9 +115,15 @@ function transitiveImporters(changed: string[]): {
           (match) => match[1] ?? match[2] ?? ""
         )
       : ts.preProcessFile(source, true, true).importedFiles.map((imported) => imported.fileName);
+    const runtime = syntax ? runtimeSpecifiers(syntax) : new Set(imports);
     // Electron bridge entry points are read by the build through literal import.meta.url paths.
-    for (const match of source.matchAll(/new URL\(\s*["'](\.[^"']+)["']\s*,\s*import\.meta\.url/g))
-      imports.push(match[1] ?? "");
+    const entries = source.matchAll(/new URL\(\s*["'](\.[^"']+)["']\s*,\s*import\.meta\.url/g);
+    for (const [, entry] of entries) {
+      if (entry) {
+        imports.push(entry);
+        runtime.add(entry);
+      }
+    }
     for (const imported of imports) {
       if (imported.startsWith(".") || css) {
         const resolved = ts.resolveModuleName(imported, path.resolve(file), options, ts.sys, cache)
@@ -117,6 +134,11 @@ function transitiveImporters(changed: string[]): {
         const importers = reverse.get(dependency);
         if (importers) importers.push(file);
         else reverse.set(dependency, [file]);
+        if (trackedFiles.has(dependency) && runtime.has(imported)) {
+          const importsFromFile = dependencies.get(file);
+          if (importsFromFile) importsFromFile.push(dependency);
+          else dependencies.set(file, [dependency]);
+        }
       }
     }
   }
@@ -130,6 +152,7 @@ function transitiveImporters(changed: string[]): {
   }
   return {
     importerSets,
+    dependencies,
     opaqueTests,
     cliTests: files.filter((file) => /^tests\/cli\/.*\.test\.ts$/.test(file))
   };
@@ -159,8 +182,19 @@ function determineSelection(event: Event): Selection {
   const trackedChanges = changes
     .map((change) => change.path)
     .filter((file) => !/^(docs\/.*\.md|[^/]+\.md)$/.test(file));
-  if ((selection.scoped && trackedChanges.length > 0) || selection.related.length > 0) {
-    const { importerSets, opaqueTests, cliTests } = transitiveImporters(trackedChanges);
+  const development = eventName !== "pull_request" || scopedPullRequest;
+  const canCheckWindows =
+    development &&
+    trackedChanges.length > 0 &&
+    trackedChanges.every(canTraceWindowsImpact) &&
+    changes.every(({ status }) => status !== "D");
+  if (
+    canCheckWindows ||
+    (selection.scoped && trackedChanges.length > 0) ||
+    selection.related.length > 0
+  ) {
+    const { importerSets, dependencies, opaqueTests, cliTests } =
+      transitiveImporters(trackedChanges);
     const importers = [...new Set([...importerSets.values()].flatMap((files) => [...files]))];
     selection = selectChanges(changes, importers, scopedPullRequest);
     if (selection.scoped) {
@@ -189,6 +223,21 @@ function determineSelection(event: Event): Selection {
         }
       }
     }
+    if (canCheckWindows) {
+      const impact = windowsImpact(trackedChanges, importerSets, dependencies);
+      if (impact) {
+        selection.windowsFull = false;
+        selection.windowsRelated = impact.tests;
+        selection.jobs.windows = impact.tests.length > 0;
+        selection.reasons.push(impact.reason);
+      } else {
+        selection.windowsFull = true;
+        selection.scoped = false;
+        for (const job of ["apply", "grading", "safety", "signing", "migration"] as const)
+          selection.jobs[job] = true;
+        selection.reasons.push("Incomplete Windows impact evidence requires full native coverage");
+      }
+    }
   }
   selection.reasons.unshift(`Comparison: ${base}..${head}`);
   return selection;
@@ -208,6 +257,8 @@ writeFileSync("ci-selection.json", JSON.stringify(selection));
 const output = process.env.GITHUB_OUTPUT;
 if (output) {
   appendFileSync(output, `scoped=${String(selection.scoped)}\n`);
+  appendFileSync(output, `windows_full=${String(selection.windowsFull)}\n`);
+  appendFileSync(output, `native_matrix=${nativeMatrix(selection.windowsFull)}\n`);
   for (const [job, enabled] of Object.entries(selection.jobs))
     appendFileSync(output, `${job}=${String(enabled)}\n`);
 }
