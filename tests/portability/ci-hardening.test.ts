@@ -106,13 +106,14 @@ describe("CI and dependency hardening", () => {
       "build:electron-backends": "npm --prefix ui run build:template-sync",
       typecheck: "npm run build:electron-backends && npm run typecheck:prepared",
       "typecheck:prepared": "tsc --noEmit",
-      lint: "eslint .",
+      lint: "npm run build:electron-backends && npm run lint:prepared --",
+      "lint:prepared": "node --max-old-space-size=3072 ./node_modules/eslint/bin/eslint.js .",
       format: "prettier . --write",
       "format:check": "prettier . --check",
       audit: "npm audit --audit-level=high"
     });
     expect(packageJson.scripts?.check).toContain("npm run typecheck");
-    expect(packageJson.scripts?.check).toContain("npm run lint");
+    expect(packageJson.scripts?.check).toContain("npm run lint:prepared");
     expect(packageJson.scripts?.check).toContain("npm run format:check");
     expect(packageJson.scripts?.check).toContain("npm test");
   });
@@ -127,7 +128,7 @@ describe("CI and dependency hardening", () => {
   });
 
   it.each(["ci.yml", "windows-preview-build.yml"])(
-    "%s generates backend declarations before prepared typechecks on a clean checkout",
+    "%s generates backend declarations before prepared checks on a clean checkout",
     (filename) => {
       const workflow = parse(
         fs.readFileSync(path.resolve(".github/workflows", filename), "utf8")
@@ -157,7 +158,8 @@ describe("CI and dependency hardening", () => {
         ).toHaveLength(1);
         for (const command of [
           "npm run typecheck:prepared",
-          "npm --prefix ui run typecheck:prepared"
+          "npm --prefix ui run typecheck:prepared",
+          "npm run lint:prepared"
         ]) {
           expect(commands.indexOf(command)).toBeGreaterThan(preparation);
         }
@@ -232,7 +234,7 @@ describe("CI and dependency hardening", () => {
     for (const command of [
       "npm ci",
       "npm run typecheck",
-      "npm run lint",
+      "npm run lint:prepared",
       "npm run format:check",
       "npx vitest run",
       "npm run build",

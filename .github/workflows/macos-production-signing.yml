@@ -32,7 +32,7 @@ jobs:
       - run: npm run test:hygiene
       - run: npm run typecheck
       - run: npm --prefix ui run typecheck:prepared
-      - run: npm run lint
+      - run: npm run lint:prepared
       - run: npm run format:check
       - run: npm audit --audit-level=high
       - run: npm audit --prefix ui --audit-level=high

@@ -1,5 +1,11 @@
+import { builtinModules } from "node:module";
 import js from "@eslint/js";
 import tseslint from "typescript-eslint";
+
+const rendererFiles = "ui/src/**/*.{ts,tsx}";
+const electronFiles = "ui/electron/**/*.ts";
+const uiTypeScriptFiles = [rendererFiles, electronFiles];
+const rendererRuntimeMessage = "Access native and GitHub services through the preload API.";
 
 export default tseslint.config(
   {
@@ -17,7 +23,10 @@ export default tseslint.config(
     ]
   },
 
-  js.configs.recommended,
+  {
+    ...js.configs.recommended,
+    ignores: uiTypeScriptFiles
+  },
 
   {
     files: ["src/**/*.ts", "tests/**/*.ts", "scripts/**/*.ts", "vitest.config.ts"],
@@ -39,6 +48,73 @@ export default tseslint.config(
           ignore: [0, 1, 2, 3, 4, 5],
           ignoreEnums: true,
           ignoreReadonlyClassProperties: true
+        }
+      ]
+    }
+  },
+
+  {
+    files: uiTypeScriptFiles,
+    extends: [tseslint.configs.base],
+    languageOptions: {
+      parserOptions: { tsconfigRootDir: import.meta.dirname }
+    },
+    rules: {
+      "@typescript-eslint/await-thenable": "error",
+      "@typescript-eslint/no-array-delete": "error",
+      "@typescript-eslint/no-for-in-array": "error",
+      "@typescript-eslint/no-implied-eval": "error",
+      "@typescript-eslint/switch-exhaustiveness-check": "error"
+    }
+  },
+
+  {
+    files: [rendererFiles],
+    languageOptions: {
+      parserOptions: { project: "./ui/tsconfig.json" }
+    }
+  },
+
+  {
+    files: [electronFiles],
+    languageOptions: {
+      parserOptions: { project: "./ui/tsconfig.node.json" }
+    }
+  },
+
+  {
+    files: [rendererFiles],
+    ignores: ["ui/src/**/*.test.{ts,tsx}", "ui/src/test/**"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: [...builtinModules, "electron", "dugite"].map((name) => ({
+            name,
+            message: rendererRuntimeMessage
+          })),
+          patterns: [{ group: ["node:*", "@octokit/*"], message: rendererRuntimeMessage }]
+        }
+      ],
+      "no-restricted-globals": [
+        "error",
+        {
+          globals: ["Buffer", "process", "require", "module", "exports", "__dirname", "__filename"],
+          checkGlobalObject: true
+        }
+      ]
+    }
+  },
+
+  {
+    files: [electronFiles],
+    ignores: ["ui/electron/**/*.test.ts"],
+    rules: {
+      "no-restricted-globals": [
+        "error",
+        {
+          globals: ["window", "document", "localStorage", "sessionStorage"],
+          checkGlobalObject: true
         }
       ]
     }
