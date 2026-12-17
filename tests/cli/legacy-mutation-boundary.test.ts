@@ -7,6 +7,7 @@ const FIXTURE = path.resolve("tests/fixtures/config/valid-course");
 const ASSIGNMENT = "terms/27s1/assignments/lab04/assignment.yml";
 describe("CLI authoritative mutation refusal envelope", () => {
   it("returns a safe typed JSON failure instead of running an unverified local writer", () => {
+    const started = performance.now();
     const result = spawnSync(
       process.execPath,
       ["--import", "tsx", CLI_ENTRYPOINT, "workflow", "generate", ASSIGNMENT, "--json"],
@@ -16,6 +17,14 @@ describe("CLI authoritative mutation refusal envelope", () => {
         env: { ...process.env, GRAIDER_GITHUB_TOKEN: "", GITHUB_TOKEN: "" }
       }
     );
+    if (process.env.GRAIDER_APPLY_PROFILE === "1")
+      console.info(
+        "Legacy refusal fixture profile",
+        JSON.stringify({
+          stage: "CLI subprocess",
+          elapsedMs: Math.round(performance.now() - started)
+        })
+      );
     const output: unknown = JSON.parse(result.stdout);
     expect(output).toMatchObject({
       schemaVersion: 1,

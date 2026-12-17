@@ -188,10 +188,25 @@ jobs:
           architecture: ${{ matrix.architecture || 'x64' }}
       - run: npm run build:electron-backends
       - name: Apply latency, ordering, diagnostics, OAuth and recovery regressions
+        env:
+          GRAIDER_APPLY_PROFILE: "1"
         run: npx vitest run --maxWorkers=2 tests/performance tests/unit/planning tests/unit/github tests/unit/github-readiness-validation.test.ts tests/unit/workflows/managed-workflow-deployment.test.ts tests/unit/groups/group-target-executor.test.ts tests/cli/apply.test.ts tests/cli/assignment-apply.test.ts tests/cli/gui-assignment-apply.test.ts tests/cli/legacy-mutation-boundary.test.ts tests/unit/execution/authoritative-legacy-course.test.ts tests/recovery/apply-recovery.test.ts tests/architecture/github-host-boundary.test.ts
       - name: Immediate Apply outcome and reconciliation regressions
         working-directory: ui
         run: npx vitest run --maxWorkers=2 src/apply-preview
+      - name: Repeat the Windows Apply workload for fixture timing
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        env:
+          GRAIDER_APPLY_PROFILE: "1"
+        run: |
+          result=0
+          for sample in first second; do
+            printf 'Windows Apply timing sample %s\n' "$sample"
+            if ! npx vitest run --maxWorkers=2 tests/performance tests/unit/planning tests/unit/github tests/unit/github-readiness-validation.test.ts tests/unit/workflows/managed-workflow-deployment.test.ts tests/unit/groups/group-target-executor.test.ts tests/cli/apply.test.ts tests/cli/assignment-apply.test.ts tests/cli/gui-assignment-apply.test.ts tests/cli/legacy-mutation-boundary.test.ts tests/unit/execution/authoritative-legacy-course.test.ts tests/recovery/apply-recovery.test.ts tests/architecture/github-host-boundary.test.ts; then
+              result=1
+            fi
+          done
+          exit "$result"
       - name: Job duration summary
         if: ${{ always() }}
         shell: bash

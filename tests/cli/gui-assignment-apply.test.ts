@@ -27,19 +27,35 @@ const USER_ID = 42;
 const GUARD_MS = 10;
 const ASSIGNMENT_FILE = "terms/27s1/assignments/lab05/assignment.yml";
 const roots: string[] = [];
+const profileApply = process.env.GRAIDER_APPLY_PROFILE === "1";
+type FixtureTiming = (stage: string, elapsedMs: number) => void;
 const git = async (root: string, args: string[]) => {
   const result = await exec(args, root);
   if (result.exitCode !== 0) throw new Error(`Git fixture failed: ${args[0] ?? "unknown"}`);
   return result.stdout.trim();
 };
-afterEach(() => {
+afterEach(({ task }) => {
+  const started = performance.now();
   endAuthoritativeLegacyCliMutation();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
   for (const root of roots.splice(0))
     fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  if (profileApply && task.name.startsWith("refuses "))
+    console.info(
+      "GUI Apply fixture profile",
+      JSON.stringify({
+        case: task.name,
+        stage: "cleanup",
+        elapsedMs: Math.round(performance.now() - started)
+      })
+    );
 });
-const fixture = async (repositoryMode: "individual" | "group" = "individual") => {
+const fixture = async (
+  repositoryMode: "individual" | "group" = "individual",
+  timing?: FixtureTiming
+) => {
+  const started = performance.now();
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "graider-gui-apply-"));
   roots.push(base);
   const root = path.join(base, "repo");
@@ -51,6 +67,8 @@ const fixture = async (repositoryMode: "individual" | "group" = "individual") =>
       .readFileSync(courseFile, "utf8")
       .replace("repository: se2030-graider", "repository: old-course-name")
   );
+  const filesReady = performance.now();
+  timing?.("files", filesReady - started);
   await git(root, ["init", "--initial-branch=main"]);
   await git(root, ["config", "user.name", "Fixture"]);
   await git(root, ["config", "user.email", "fixture@example.test"]);
@@ -58,6 +76,8 @@ const fixture = async (repositoryMode: "individual" | "group" = "individual") =>
   await git(root, ["add", "."]);
   await git(root, ["commit", "-m", "Initial"]);
   const previousRevision = await git(root, ["rev-parse", "HEAD"]);
+  const baselineReady = performance.now();
+  timing?.("Git baseline", baselineReady - filesReady);
   expect(
     saveAssignmentSetup({
       courseFolderId: "registered",
@@ -96,8 +116,11 @@ const fixture = async (repositoryMode: "individual" | "group" = "individual") =>
     );
   }
   await git(root, ["add", "."]);
+  const assignmentReady = performance.now();
   await git(root, ["commit", "-m", "Publish new assignment"]);
   const revision = await git(root, ["rev-parse", "HEAD"]);
+  timing?.("assignment and Git revision", performance.now() - baselineReady);
+  timing?.("final commit and revision", performance.now() - assignmentReady);
   const client = new FakeGitHubClient({
     authenticatedUser: { id: USER_ID, username: "faculty" },
     repositories: [
@@ -375,7 +398,15 @@ describe("GUI OAuth Apply backend boundary", () => {
   ] as const)(
     "refuses %s without modifying student repositories or writing manifests",
     async (failure, diagnosticCode) => {
-      const f = await fixture();
+      const timing = profileApply
+        ? (stage: string, elapsedMs: number) => {
+            console.info(
+              "GUI Apply fixture profile",
+              JSON.stringify({ case: failure, stage, elapsedMs: Math.round(elapsedMs) })
+            );
+          }
+        : undefined;
+      const f = await fixture("individual", timing);
       if (failure === "stale") f.getRevision.mockResolvedValue(f.previousRevision);
       if (failure === "wrong_account")
         vi.spyOn(f.client, "getAuthenticatedUser").mockResolvedValue({ id: 43, username: "other" });
@@ -390,7 +421,9 @@ describe("GUI OAuth Apply backend boundary", () => {
         vi.spyOn(f.client, "getRepository").mockRejectedValue(
           new GitHubClientError("permission_denied", OAUTH_TOKEN)
         );
+      const operationStarted = performance.now();
       const result = await f.run({});
+      timing?.("Apply guard", performance.now() - operationStarted);
       expect(result.status).toBe("failure");
       expect(result.apply?.errors).toEqual([
         expect.objectContaining({
