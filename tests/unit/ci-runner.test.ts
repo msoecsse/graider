@@ -306,13 +306,14 @@ describe("CI selector event and Git integration", () => {
     expect(result.jobs.windows).toBe(true);
     expect(result.windowsRelated).toEqual([dependentTest]);
   });
-  it("does not treat a renderer test's backend type imports as Windows behavior", () => {
+  it("does not treat renderer type imports or pure shared I/O helpers as Windows behavior", () => {
     const test = "ui/src/dashboard/DashboardPage.test.tsx";
     const model = "src/reporting/filesystem.ts";
     const renderer =
-      'import { type File } from "../../../src/reporting/filesystem.js"; export const row: File = { name: "ready" };';
+      'import type { File } from "../../../src/reporting/filesystem.js"; import { csvRow } from "../../../src/io/csv.js"; export const row: File = { name: csvRow(["ready"]) };';
     const { directory, baseline } = rendererHistory({
       [test]: renderer,
+      "src/io/csv.ts": 'export const csvRow = (columns: string[]) => columns.join(",");',
       [model]:
         'import { readFileSync } from "node:fs"; export const read = readFileSync; export interface File { name: string }'
     });

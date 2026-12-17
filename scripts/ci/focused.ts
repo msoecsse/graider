@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import {
@@ -67,8 +67,11 @@ function runWindows(): void {
     !selection.jobs.windows ||
     selection.windowsFull ||
     selection.windowsRelated.length === 0 ||
-    !selection.windowsRelated.every((file) =>
-      /^(?:tests\/(?!live\/)|ui\/(?:src|electron)\/)[a-z\d/_.-]+\.test\.tsx?$/iu.test(file)
+    !selection.windowsRelated.every(
+      (file) =>
+        /^(?:tests\/(?!live\/)|ui\/(?:src|electron)\/)[a-z\d/_.-]+\.test\.tsx?$/iu.test(file) &&
+        path.posix.normalize(file) === file &&
+        existsSync(file)
     )
   )
     throw new Error("Missing or invalid focused Windows coverage");
