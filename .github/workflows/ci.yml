@@ -1,4 +1,5 @@
 name: CI
+run-name: ${{ inputs.full_regression && 'Benchmark full regression' || 'Benchmark scoped regression' }}
 on:
   push:
     branches:
@@ -64,9 +65,33 @@ jobs:
               core.setOutput('sha', '');
             }
       - id: selection
-        run: node --import tsx scripts/ci/select.ts
         env:
-          CI_BASE_SHA: ${{ steps.baseline.outputs.sha }}
+          CI_BENCHMARK_FULL: ${{ inputs.full_regression }}
+        run: |
+          if [[ "$CI_BENCHMARK_FULL" == "true" ]]; then
+            exec node --import tsx scripts/ci/select.ts
+          fi
+
+          # Model the pull request event using the parents of the checked-out benchmark merge.
+          # The first parent already contains the policy and this timing harness.
+          event_path="$RUNNER_TEMP/graider-benchmark-pull-request.json"
+          node --input-type=module - "$event_path" <<'JS'
+          import { execFileSync } from "node:child_process";
+          import { writeFileSync } from "node:fs";
+          const [base, head, extra] = execFileSync("git", ["show", "-s", "--format=%P", "HEAD"], {
+            encoding: "utf8",
+          }).trim().split(" ");
+          if (!base || !head || extra) throw new Error("Expected the benchmark merge's two parents");
+          writeFileSync(process.argv[2], JSON.stringify({
+            number: 126,
+            pull_request: {
+              base: { ref: "remote-course-v2", sha: base },
+              head: { ref: "dashboard-refresh-success-benchmark", sha: head },
+            },
+          }));
+          JS
+          env GITHUB_EVENT_NAME=pull_request GITHUB_REF=refs/pull/126/merge \
+            GITHUB_EVENT_PATH="$event_path" node --import tsx scripts/ci/select.ts
       - uses: actions/upload-artifact@v4
         with:
           name: ci-selection
