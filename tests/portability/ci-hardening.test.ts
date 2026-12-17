@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { nativeMatrix } from "../../scripts/ci/selection.js";
 
 const PACKAGE_JSON_PATH = path.resolve("package.json");
 const CI_WORKFLOW_PATH = path.resolve(".github/workflows/ci.yml");
@@ -32,9 +33,7 @@ interface ValidationWorkflow {
     {
       if?: string;
       strategy?: {
-        matrix: {
-          include: { runner: string; architecture: string; target: string }[];
-        };
+        matrix: string;
       };
       "continue-on-error"?: boolean;
       steps: {
@@ -64,18 +63,21 @@ const readTextFiles = (directory: string): string[] =>
   });
 
 describe("CI and dependency hardening", () => {
-  it("retains both native platforms for every selected domain without branch exclusions", () => {
+  it("retains both native platforms for comprehensive runs and gates focused Windows separately", () => {
     const workflow = parse(fs.readFileSync(CI_WORKFLOW_PATH, "utf8")) as ValidationWorkflow;
     for (const domain of ["apply", "grading", "safety", "signing", "migration"]) {
       const job = workflow.jobs[domain];
-      expect(job?.strategy?.matrix).toEqual({
-        include: [
-          { runner: "macos-15", architecture: "arm64", target: "macOS arm64" },
-          { runner: "windows-latest", architecture: "x64", target: "Windows x64" }
-        ]
-      });
+      expect(job?.strategy?.matrix).toBe("${{ fromJSON(needs.select.outputs.native_matrix) }}");
       expect(job?.if).toBe(`\${{ needs.select.outputs.${domain} == 'true' }}`);
     }
+    const mac = { runner: "macos-15", architecture: "arm64", target: "macOS arm64" };
+    const windows = { runner: "windows-latest", architecture: "x64", target: "Windows x64" };
+    expect(nativeMatrix(false)).toBe(JSON.stringify({ include: [mac] }));
+    expect(nativeMatrix(true)).toBe(JSON.stringify({ include: [mac, windows] }));
+    expect(workflow.jobs.windows?.if).toBe("${{ needs.select.outputs.windows == 'true' }}");
+    expect(workflow.jobs.windows?.steps).toContainEqual(
+      expect.objectContaining({ name: "Mandatory native credential and IPC mutation checks" })
+    );
   });
 
   it("runs the required native grading benchmark without competing Vitest files", () => {

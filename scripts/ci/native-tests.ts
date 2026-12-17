@@ -12,10 +12,12 @@ interface NativeStep {
   name?: string;
   run?: string;
   "working-directory"?: string;
+  env?: Record<string, string>;
 }
 interface NativeTestGroup {
   project: "root" | "ui";
   command: TestCommand;
+  environment: Record<string, string>;
 }
 
 const VITEST_PREFIX = "vitest run ";
@@ -74,7 +76,7 @@ function readGroups(job: ScopedNativeJob, steps: NativeStep[]): NativeTestGroup[
               args
             )
           : parseNativeArguments(args.split(/\s+/u));
-      groups.push({ project, command });
+      groups.push({ project, command, environment: step.env ?? {} });
     } else if (
       /(?:vitest run|npm run test:)/u.test(step.run ?? "") &&
       !(job === "safety" && step.name === "Mandatory native credential and IPC mutation checks") &&
@@ -87,14 +89,21 @@ function readGroups(job: ScopedNativeJob, steps: NativeStep[]): NativeTestGroup[
   return groups;
 }
 
-export function nativeJobsForTests(tests: string[]): ScopedNativeJob[] {
+export function nativeTestGroups(): Record<ScopedNativeJob, NativeTestGroup[]> {
   const workflow = parse(
     readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8")
   ) as {
     jobs: Record<ScopedNativeJob, { steps: NativeStep[] }>;
   };
+  return Object.fromEntries(
+    SCOPED_NATIVE_JOBS.map((job) => [job, readGroups(job, workflow.jobs[job].steps)])
+  ) as Record<ScopedNativeJob, NativeTestGroup[]>;
+}
+
+export function nativeJobsForTests(tests: string[]): ScopedNativeJob[] {
+  const groups = nativeTestGroups();
   return SCOPED_NATIVE_JOBS.filter((job) =>
-    readGroups(job, workflow.jobs[job].steps).some(
+    groups[job].some(
       ({ project, command }) => matchingNativeTests(tests, project, command.filters).length > 0
     )
   );

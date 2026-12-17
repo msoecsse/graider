@@ -4,7 +4,7 @@ import os from "node:os";
 import { pathToFileURL } from "node:url";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import type { Selection } from "../../scripts/ci/selection.js";
+import { nativeMatrix, REGRESSION_JOBS, type Selection } from "../../scripts/ci/selection.js";
 
 const directories: string[] = [];
 const projectRoot = process.cwd();
@@ -70,7 +70,7 @@ function rendererHistory(additionalSources: Record<string, string> = {}) {
     mkdirSync(path.dirname(location), { recursive: true });
     writeFileSync(location, source);
   }
-  git(directory, "add", "ui");
+  git(directory, "add", ".");
   git(directory, "commit", "--quiet", "-m", "baseline");
   return { directory, baseline: git(directory, "rev-parse", "HEAD") };
 }
@@ -83,12 +83,17 @@ afterEach(() => {
 describe("CI selector event and Git integration", () => {
   it("runs the required gate on native Node without dependency setup and rejects selected skips", () => {
     const directory = fixture();
-    const jobs = ["root", "ui", "gui", "apply", "grading", "safety", "signing", "migration"];
+    const jobs = REGRESSION_JOBS;
     const values: Record<string, { result: string; outputs?: Record<string, string> }> =
       Object.fromEntries(["select", "fast", ...jobs].map((job) => [job, { result: "success" }]));
     values.select = {
       result: "success",
-      outputs: { ...Object.fromEntries(jobs.map((job) => [job, "true"])), scoped: "false" }
+      outputs: {
+        ...Object.fromEntries(jobs.map((job) => [job, String(job !== "windows")])),
+        scoped: "false",
+        windows_full: "true",
+        native_matrix: nativeMatrix(true)
+      }
     };
     const runGate = () =>
       spawnSync(process.execPath, [path.join(projectRoot, "scripts/ci/gate.ts")], {
@@ -115,7 +120,7 @@ describe("CI selector event and Git integration", () => {
     [{}, { GITHUB_REF: "refs/heads/master" }]
   ])("always selects comprehensive acceptance for %j %j", (event, env) => {
     const result = select(fixture(), event, env);
-    expect(Object.values(result.jobs)).not.toContain(false);
+    expect(result.windowsFull).toBe(true);
     expect(result.reasons[0]).toMatch(/Comprehensive/);
   });
   it("selects from the checked-out PR merge, excluding changes already present on the base", () => {
@@ -174,6 +179,7 @@ describe("CI selector event and Git integration", () => {
       safety: true,
       signing: true,
       migration: false,
+      windows: false,
       grading: false,
       gui: false,
       ui: false
@@ -184,10 +190,10 @@ describe("CI selector event and Git integration", () => {
       pull_request: { ...event.pull_request, base: { ...event.pull_request.base, sha: feature } }
     };
     const stale = select(directory, staleEvent, env);
-    expect(Object.values(stale.jobs)).not.toContain(false);
+    expect(stale.windowsFull).toBe(true);
     expect(stale.reasons[0]).toContain("PR merge parents");
     const headOnly = select(directory, event, { ...env, GITHUB_SHA: feature });
-    expect(Object.values(headOnly.jobs)).not.toContain(false);
+    expect(headOnly.windowsFull).toBe(true);
     expect(headOnly.reasons[0]).toContain("Checkout does not match");
   });
   it("follows literal generated bridge entries and covers opaque test imports", () => {
@@ -211,7 +217,7 @@ describe("CI selector event and Git integration", () => {
     const changed = git(directory, "rev-parse", "HEAD");
     const opaque = select(directory, {}, { GITHUB_SHA: changed, CI_BASE_SHA: base });
     expect(opaque.jobs.ui).toBe(true);
-    expect(opaque.jobs.migration).toBe(false);
+    expect(opaque.windowsFull).toBe(true);
     expect(opaque.reasons).toContain("Computed test imports require ui regression");
 
     const bridge = "ui/scripts/backend.mjs";
@@ -232,8 +238,94 @@ describe("CI selector event and Git integration", () => {
         CI_BASE_SHA: installed
       }
     );
-    expect(Object.values(result.jobs)).not.toContain(false);
+    expect(result.windowsFull).toBe(true);
     expect(result.reasons).toContain(`Shared or unknown importer: ${bridge}`);
+  });
+  it.each([
+    ["tests/unit/presentation.test.ts", "export const label = 'ready';", false],
+    [
+      "tests/unit/files.test.ts",
+      'import { readFileSync } from "node:fs"; export { readFileSync };',
+      true
+    ],
+    ["tests/unit/path.test.ts", 'import path from "node:path"; export { path };', true],
+    [
+      "tests/unit/child.test.ts",
+      'import { spawn } from "node:child_process"; export { spawn };',
+      true
+    ],
+    [
+      "tests/unit/git/workspace.test.ts",
+      'import { GitProcess } from "dugite"; export { GitProcess };',
+      true
+    ],
+    ["ui/electron/native.test.ts", "export const available = true;", true]
+  ])("detects Windows impact for a changed test %s", (file, contents, requiresWindows) => {
+    const { directory, baseline } = rendererHistory();
+    const target = path.join(directory, file);
+    mkdirSync(path.dirname(target), { recursive: true });
+    writeFileSync(target, contents);
+    git(directory, "add", file);
+    git(directory, "commit", "--quiet", "-m", "add focused test");
+    const result = select(
+      directory,
+      {},
+      {
+        GITHUB_SHA: git(directory, "rev-parse", "HEAD"),
+        CI_BASE_SHA: baseline
+      }
+    );
+    expect(result.windowsFull).toBe(false);
+    expect(result.jobs.windows).toBe(requiresWindows);
+    expect(result.windowsRelated).toEqual(requiresWindows ? [file] : []);
+  });
+  it("finds tests for a native dependency reached through an Electron importer", () => {
+    const source = "src/reporting/native.ts";
+    const service = "ui/electron/nativeService.ts";
+    const dependentTest = "ui/electron/nativeService.test.ts";
+    const { directory, baseline } = rendererHistory({
+      [source]: 'import { readFileSync } from "node:fs"; export const read = readFileSync;',
+      [service]: 'export { read } from "../../src/reporting/native.js";',
+      [dependentTest]: 'export { read } from "./nativeService";'
+    });
+    writeFileSync(
+      path.join(directory, source),
+      'import { statSync } from "node:fs"; export const read = statSync;'
+    );
+    git(directory, "add", source);
+    git(directory, "commit", "--quiet", "-m", "adjust filesystem access");
+    const result = select(
+      directory,
+      {},
+      {
+        GITHUB_SHA: git(directory, "rev-parse", "HEAD"),
+        CI_BASE_SHA: baseline
+      }
+    );
+    expect(result.windowsFull).toBe(false);
+    expect(result.jobs.windows).toBe(true);
+    expect(result.windowsRelated).toEqual([dependentTest]);
+  });
+  it("selects packaging contract tests when the Windows builder changes", () => {
+    const packaging = "ui/scripts/package-win.cjs";
+    const { directory, baseline } = rendererHistory({ [packaging]: "module.exports = 1;" });
+    writeFileSync(path.join(directory, packaging), "module.exports = 2;");
+    git(directory, "commit", "--quiet", "-am", "adjust package builder");
+    const result = select(
+      directory,
+      {},
+      {
+        GITHUB_SHA: git(directory, "rev-parse", "HEAD"),
+        CI_BASE_SHA: baseline
+      }
+    );
+    expect(result.windowsFull).toBe(false);
+    expect(result.jobs.windows).toBe(true);
+    expect(result.windowsRelated).toEqual([
+      "ui/electron/packagingConfig.test.ts",
+      "ui/electron/packagingTar.test.ts",
+      "ui/electron/windowsInstallerConfig.test.ts"
+    ]);
   });
   it("keeps a pull request to a release branch comprehensive", () => {
     const result = select(
@@ -241,17 +333,22 @@ describe("CI selector event and Git integration", () => {
       { number: 41, pull_request: { base: { ref: "release/1" }, head: { ref: "feature" } } },
       { GITHUB_EVENT_NAME: "pull_request", GITHUB_REF: "refs/pull/41/merge" }
     );
-    expect(Object.values(result.jobs)).not.toContain(false);
+    expect(result.windowsFull).toBe(true);
     expect(result.reasons[0]).toContain("Comprehensive");
   });
   it("rejects audit failure in fast feedback when every regression job is unselected", () => {
     const directory = fixture();
-    const jobs = ["root", "ui", "gui", "apply", "grading", "safety", "signing", "migration"];
+    const jobs = REGRESSION_JOBS;
     const values = {
       ...Object.fromEntries(jobs.map((job) => [job, { result: "skipped" }])),
       select: {
         result: "success",
-        outputs: { ...Object.fromEntries(jobs.map((job) => [job, "false"])), scoped: "false" }
+        outputs: {
+          ...Object.fromEntries(jobs.map((job) => [job, "false"])),
+          scoped: "false",
+          windows_full: "false",
+          native_matrix: nativeMatrix(false)
+        }
       },
       fast: { result: "failure" }
     };
@@ -319,7 +416,7 @@ describe("CI selector event and Git integration", () => {
         CI_BASE_SHA: baseline
       }
     );
-    expect(Object.values(result.jobs)).not.toContain(false);
+    expect(result.windowsFull).toBe(true);
     expect(result.reasons.join("\n")).toContain(reason);
   });
 });
