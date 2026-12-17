@@ -69,6 +69,7 @@
   },
   "overrides": {
     "app-builder-lib": {
+      "semver@~7.7.3": "7.8.6",
       "tar": "8.1.9"
     },
     "@electron/rebuild": {

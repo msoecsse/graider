@@ -8,6 +8,17 @@ const CI_WORKFLOW_PATH = path.resolve(".github/workflows/ci.yml");
 const LIVE_TEST_PATH = path.resolve("tests/live/octokit-github-client.live.test.ts");
 const SOURCE_ROOT = path.resolve("src");
 const PACKAGE_MANAGER_LOCK = path.resolve("package-lock.json");
+const SEMVER_PATCH_FLOORS = new Map([
+  ["5", "5.7.3"],
+  ["6", "6.3.2"],
+  ["7", "7.8.6"]
+]);
+const FIRST_UNAFFECTED_SEMVER_MAJOR = 8;
+const SEMVER_PACKAGE_PATH = /(?:^|\/)node_modules\/semver$/u;
+const STABLE_PACKAGE_VERSION = /^\d+\.\d+\.\d+$/u;
+const MINIMATCH_PACKAGE_PATH = /(?:^|\/)node_modules\/minimatch$/u;
+const FIRST_AFFECTED_MINIMATCH_MAJOR = 7;
+const MINIMATCH_PATCH_FLOOR = "11.0.8";
 const GITHUB_CLI_PATTERN = /\bgh\s/u;
 const LIVE_TEST_COMMAND_PATTERN = /npm run test:live|vitest run tests\/live/u;
 
@@ -66,6 +77,24 @@ describe("CI and dependency hardening", () => {
     }
   });
 
+  it("runs the required native grading benchmark without competing Vitest files", () => {
+    const workflow = parse(fs.readFileSync(CI_WORKFLOW_PATH, "utf8")) as ValidationWorkflow;
+    const benchmarkFile = "electron/gradingLocalPerformance.integration.test.ts";
+    const gradingSteps = workflow.jobs.grading?.steps ?? [];
+    const benchmarkRuns = gradingSteps.filter((step) => step.run?.includes(benchmarkFile));
+    expect(benchmarkRuns).toHaveLength(1);
+    const [benchmark] = benchmarkRuns;
+    expect(benchmark?.run?.match(/\S+\.test\.tsx?\b/gu)).toEqual([benchmarkFile]);
+    expect(benchmark).toMatchObject({
+      "working-directory": "ui",
+      env: { GRAIDER_GRADING_PERFORMANCE: "1", GRAIDER_GRADING_BENCHMARK: "1" }
+    });
+    expect(benchmark?.if).toBe(
+      "${{ !cancelled() && steps.grading_integration.outcome != 'skipped' }}"
+    );
+    expect(benchmark?.["continue-on-error"]).toBeUndefined();
+  });
+
   it("defines normal and gated-live npm scripts", () => {
     const packageJson = readPackageJson();
 
@@ -114,7 +143,12 @@ describe("CI and dependency hardening", () => {
             ? setup.runs.steps.map((entry) => entry.run ?? "")
             : [step.run ?? ""]
         );
-        const installation = commands.indexOf("npm ci --prefix ui");
+        const rootInstall = filename === "ci.yml" ? "npm run ci:install" : "npm ci";
+        const uiInstall =
+          filename === "ci.yml" ? "npm run ci:install -- --prefix ui" : "npm ci --prefix ui";
+        const installation = commands.indexOf(uiInstall);
+        expect(commands.indexOf(rootInstall)).toBeGreaterThanOrEqual(0);
+        expect(commands.indexOf(rootInstall)).toBeLessThan(installation);
         const preparation = commands.indexOf("npm run build:electron-backends");
         expect(installation).toBeGreaterThanOrEqual(0);
         expect(preparation).toBeGreaterThan(installation);
@@ -130,6 +164,41 @@ describe("CI and dependency hardening", () => {
       }
     }
   );
+
+  it.each(["package-lock.json", "ui/package-lock.json"])(
+    "%s resolves semver versions patched for GHSA-rfgr-cjwv-66j6",
+    (filename) => {
+      const lock = JSON.parse(fs.readFileSync(path.resolve(filename), "utf8")) as {
+        packages: Record<string, { version?: string }>;
+      };
+      const packages = Object.entries(lock.packages).filter(([name]) =>
+        SEMVER_PACKAGE_PATH.test(name)
+      );
+      for (const [name, { version = "" }] of packages) {
+        const [major = ""] = version.split(".");
+        const floor = SEMVER_PATCH_FLOORS.get(major);
+        const patched = floor
+          ? version.localeCompare(floor, "en", { numeric: true }) >= 0
+          : Number(major) >= FIRST_UNAFFECTED_SEMVER_MAJOR;
+        expect(STABLE_PACKAGE_VERSION.test(version) && patched, `${name}@${version}`).toBe(true);
+      }
+    }
+  );
+
+  it("resolves root minimatch versions outside both affected advisory ranges", () => {
+    const lock = JSON.parse(fs.readFileSync(PACKAGE_MANAGER_LOCK, "utf8")) as {
+      packages: Record<string, { version?: string }>;
+    };
+    for (const [name, { version = "" }] of Object.entries(lock.packages)) {
+      if (MINIMATCH_PACKAGE_PATH.test(name)) {
+        const [major] = version.split(".");
+        const patched =
+          Number(major) < FIRST_AFFECTED_MINIMATCH_MAJOR ||
+          version.localeCompare(MINIMATCH_PATCH_FLOOR, "en", { numeric: true }) >= 0;
+        expect(STABLE_PACKAGE_VERSION.test(version) && patched, `${name}@${version}`).toBe(true);
+      }
+    }
+  });
 
   it("keeps package-lock.json available for npm ci", () => {
     expect(fs.existsSync(PACKAGE_MANAGER_LOCK)).toBe(true);
