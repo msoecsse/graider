@@ -4,7 +4,7 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { exec } from "dugite";
 import { Command } from "commander";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { checkLegacyCliMutation } from "../../src/cli/legacy-mutation-boundary.js";
 import { runManagedAssignmentApply } from "../../src/execution/assignment-apply-context.js";
 import * as backendAdapter from "../../ui/electron/assignmentApplyBackend.js";
@@ -27,22 +27,43 @@ const USER_ID = 42;
 const GUARD_MS = 10;
 const ASSIGNMENT_FILE = "terms/27s1/assignments/lab05/assignment.yml";
 const roots: string[] = [];
+const seedRoots: string[] = [];
+
+interface FixtureRepository {
+  root: string;
+  previousRevision: string;
+  revision: string;
+}
+
 const git = async (root: string, args: string[]) => {
   const result = await exec(args, root);
   if (result.exitCode !== 0) throw new Error(`Git fixture failed: ${args[0] ?? "unknown"}`);
   return result.stdout.trim();
 };
+
+const createRepositoryRoot = (directories: string[]): string => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "graider-gui-apply-"));
+  directories.push(base);
+  return path.join(base, "repo");
+};
+
+const removeRepositories = (directories: string[]): void => {
+  for (const root of directories.splice(0))
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+};
+
 afterEach(() => {
   endAuthoritativeLegacyCliMutation();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
-  for (const root of roots.splice(0))
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  removeRepositories(roots);
 });
-const fixture = async (repositoryMode: "individual" | "group" = "individual") => {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), "graider-gui-apply-"));
-  roots.push(base);
-  const root = path.join(base, "repo");
+
+const prepareRepository = async (
+  repositoryMode: "individual" | "group",
+  directories: string[]
+): Promise<FixtureRepository> => {
+  const root = createRepositoryRoot(directories);
   fs.cpSync(path.resolve("tests/fixtures/apply/active-assignment"), root, { recursive: true });
   const courseFile = path.join(root, "course.yml");
   fs.writeFileSync(
@@ -98,6 +119,31 @@ const fixture = async (repositoryMode: "individual" | "group" = "individual") =>
   await git(root, ["add", "."]);
   await git(root, ["commit", "-m", "Publish new assignment"]);
   const revision = await git(root, ["rev-parse", "HEAD"]);
+  return { root, previousRevision, revision };
+};
+
+let individualSeed: FixtureRepository | undefined;
+
+beforeAll(async () => {
+  individualSeed = await prepareRepository("individual", seedRoots);
+});
+
+afterAll(() => {
+  removeRepositories(seedRoots);
+});
+
+const copyIndividualRepository = (): FixtureRepository => {
+  if (individualSeed === undefined) throw new Error("Missing individual Apply fixture seed.");
+  const root = createRepositoryRoot(roots);
+  fs.cpSync(individualSeed.root, root, { recursive: true });
+  return { ...individualSeed, root };
+};
+
+const fixture = async (repositoryMode: "individual" | "group" = "individual") => {
+  const { root, previousRevision, revision } =
+    repositoryMode === "individual"
+      ? copyIndividualRepository()
+      : await prepareRepository(repositoryMode, roots);
   const client = new FakeGitHubClient({
     authenticatedUser: { id: USER_ID, username: "faculty" },
     repositories: [
@@ -182,6 +228,18 @@ const fixture = async (repositoryMode: "individual" | "group" = "individual") =>
   };
 };
 describe("GUI OAuth Apply backend boundary", () => {
+  it("keeps the seeded Git history and isolates a previous fixture edit", async () => {
+    const edited = copyIndividualRepository();
+    const fixtureFile = "fixture-only.txt";
+    fs.writeFileSync(path.join(edited.root, fixtureFile), "edited fixture");
+    const fresh = copyIndividualRepository();
+
+    expect(fresh.previousRevision).toBe(edited.previousRevision);
+    expect(await git(fresh.root, ["rev-parse", "HEAD"])).toBe(edited.revision);
+    expect(fs.existsSync(path.join(fresh.root, fixtureFile))).toBe(false);
+    expect(await git(fresh.root, ["status", "--porcelain"])).toBe("");
+  });
+
   it("includes every live authority guard in the managed Apply timing subtotal", async () => {
     const f = await fixture();
     let elapsedMs = 0;
