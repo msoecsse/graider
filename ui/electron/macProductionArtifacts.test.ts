@@ -1,7 +1,9 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
@@ -194,11 +196,53 @@ describe("production artifact provenance", () => {
       const job = workflow.jobs[name];
       expect(job.needs).toBe("select");
       expect(job.if).toBe(`\u0024{{ needs.select.outputs.${name} == 'true' }}`);
-      expect(job.strategy.matrix.include).toEqual([
-        { runner: "macos-15", architecture: "arm64", target: "macOS arm64" },
-        { runner: "windows-latest", architecture: "x64", target: "Windows x64" }
-      ]);
+      expect(job.strategy.matrix).toBe("${{ fromJSON(needs.select.outputs.native_matrix) }}");
       expect(workflow.jobs.required.needs).toContain(name);
+    }
+    expect(workflow.jobs.select.outputs.native_matrix).toBe(
+      "${{ steps.selection.outputs.native_matrix }}"
+    );
+    const fixture = fs.mkdtempSync(path.join(tmpdir(), "graider-release-ci-"));
+    try {
+      const event = path.join(fixture, "event.json");
+      const output = path.join(fixture, "output");
+      fs.writeFileSync(event, "{}");
+      const tsx = pathToFileURL(path.resolve("../node_modules/tsx/dist/loader.mjs")).href;
+      const release = spawnSync(
+        process.execPath,
+        ["--import", tsx, path.resolve("../scripts/ci/select.ts")],
+        {
+          cwd: fixture,
+          env: {
+            ...process.env,
+            GITHUB_EVENT_NAME: "push",
+            GITHUB_EVENT_PATH: event,
+            GITHUB_REF: "refs/heads/release/ci-verification",
+            GITHUB_OUTPUT: output,
+            GITHUB_STEP_SUMMARY: ""
+          },
+          encoding: "utf8"
+        }
+      );
+      expect(release.status, release.stderr).toBe(0);
+      const outputs = fs.readFileSync(output, "utf8").split("\n");
+      const fullMatrix = {
+        include: [
+          { runner: "macos-15", architecture: "arm64", target: "macOS arm64" },
+          { runner: "windows-latest", architecture: "x64", target: "Windows x64" }
+        ]
+      };
+      expect(outputs).toEqual(
+        expect.arrayContaining([
+          `native_matrix=${JSON.stringify(fullMatrix)}`,
+          "grading=true",
+          "signing=true",
+          "migration=true",
+          "windows_full=true"
+        ])
+      );
+    } finally {
+      fs.rmSync(fixture, { force: true, recursive: true });
     }
     expect(workflow.jobs.required.if).toBe("${{ always() }}");
     expect(
