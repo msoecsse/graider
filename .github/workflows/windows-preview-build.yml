@@ -64,7 +64,7 @@ jobs:
         run: npm --prefix ui run typecheck:prepared
 
       - name: Lint
-        run: npm run lint
+        run: npm run lint:prepared
 
       - name: Check root formatting
         run: npm run format:check
