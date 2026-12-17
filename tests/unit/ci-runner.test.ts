@@ -88,7 +88,7 @@ describe("CI selector event and Git integration", () => {
       Object.fromEntries(["select", "fast", ...jobs].map((job) => [job, { result: "success" }]));
     values.select = {
       result: "success",
-      outputs: Object.fromEntries(jobs.map((job) => [job, "true"]))
+      outputs: { ...Object.fromEntries(jobs.map((job) => [job, "true"])), scoped: "false" }
     };
     const runGate = () =>
       spawnSync(process.execPath, [path.join(projectRoot, "scripts/ci/gate.ts")], {
@@ -109,12 +109,140 @@ describe("CI selector event and Git integration", () => {
   it.each([
     [{}, { GITHUB_EVENT_NAME: "pull_request" }],
     [{ inputs: { full_regression: true } }, { GITHUB_EVENT_NAME: "workflow_dispatch" }],
+    [{ inputs: { full_regression: "true" } }, { GITHUB_EVENT_NAME: "workflow_dispatch" }],
+    [{}, { GITHUB_EVENT_NAME: "workflow_dispatch" }],
     [{}, { GITHUB_REF: "refs/heads/release/1" }],
     [{}, { GITHUB_REF: "refs/heads/master" }]
   ])("always selects comprehensive acceptance for %j %j", (event, env) => {
     const result = select(fixture(), event, env);
     expect(Object.values(result.jobs)).not.toContain(false);
     expect(result.reasons[0]).toMatch(/Comprehensive/);
+  });
+  it("selects from the checked-out PR merge, excluding changes already present on the base", () => {
+    const directory = fixture();
+    const leaf = "src/planning/order.ts";
+    const importer = "src/planning/plan.ts";
+    const cli = "src/cli/commands/apply.ts";
+    const write = (file: string, content: string) => {
+      mkdirSync(path.dirname(path.join(directory, file)), { recursive: true });
+      writeFileSync(path.join(directory, file), content);
+    };
+    git(directory, "init", "--quiet");
+    git(directory, "symbolic-ref", "HEAD", "refs/heads/remote-course-v2");
+    write(leaf, "export const order = 1;");
+    write(importer, 'export { order } from "./order.js";');
+    write(cli, 'export { order } from "../../planning/plan.js";');
+    const applyTest = "tests/cli/apply.test.ts";
+    const focusedTest = "tests/unit/planning/operation-ordering.test.ts";
+    write(applyTest, 'export const command = "graider apply";');
+    write(focusedTest, 'export { order } from "../../../src/planning/plan.js";');
+    git(directory, "add", ".");
+    git(directory, "commit", "--quiet", "-m", "common ancestor");
+    git(directory, "checkout", "--quiet", "-b", "feature");
+    write(leaf, "export const order = 2;");
+    git(directory, "commit", "--quiet", "-am", "adjust planning");
+    const feature = git(directory, "rev-parse", "HEAD");
+
+    git(directory, "checkout", "--quiet", "remote-course-v2");
+    write("package.json", "{}");
+    git(directory, "add", "package.json");
+    git(directory, "commit", "--quiet", "-m", "base-only package update");
+    const base = git(directory, "rev-parse", "HEAD");
+    git(directory, "merge", "--quiet", "--no-ff", "--no-edit", feature);
+    const merge = git(directory, "rev-parse", "HEAD");
+    const event = {
+      number: 42,
+      pull_request: {
+        base: { ref: "remote-course-v2", sha: base },
+        head: { ref: "feature", sha: feature }
+      }
+    };
+    const env = {
+      GITHUB_EVENT_NAME: "pull_request",
+      GITHUB_REF: "refs/pull/42/merge",
+      GITHUB_SHA: merge,
+      CI_BASE_SHA: feature
+    };
+    const result = select(directory, event, env);
+    expect(result.related).toEqual([focusedTest]);
+    expect(result.nativeRelated).toEqual([focusedTest, applyTest]);
+    expect(result.reasons).toContain(`Comparison: ${base}..${merge}`);
+    expect(result.reasons).toContain(`CLI consumer requires root regression: ${cli}`);
+    expect(result.jobs).toMatchObject({
+      root: true,
+      apply: true,
+      safety: true,
+      signing: true,
+      migration: false,
+      grading: false,
+      gui: false,
+      ui: false
+    });
+
+    const staleEvent = {
+      ...event,
+      pull_request: { ...event.pull_request, base: { ...event.pull_request.base, sha: feature } }
+    };
+    const stale = select(directory, staleEvent, env);
+    expect(Object.values(stale.jobs)).not.toContain(false);
+    expect(stale.reasons[0]).toContain("PR merge parents");
+    const headOnly = select(directory, event, { ...env, GITHUB_SHA: feature });
+    expect(Object.values(headOnly.jobs)).not.toContain(false);
+    expect(headOnly.reasons[0]).toContain("Checkout does not match");
+  });
+  it("follows literal generated bridge entries and covers opaque test imports", () => {
+    const directory = fixture();
+    const leaf = "ui/src/roster-manager/model.ts";
+    mkdirSync(path.join(directory, "ui/src/roster-manager"), { recursive: true });
+    mkdirSync(path.join(directory, "ui/scripts"), { recursive: true });
+    mkdirSync(path.join(directory, "ui/electron"), { recursive: true });
+    writeFileSync(path.join(directory, leaf), "export const size = 1;");
+    writeFileSync(
+      path.join(directory, "ui/electron/opaque.test.ts"),
+      "export const load = (target: string) => import(target);"
+    );
+    git(directory, "init", "--quiet");
+    git(directory, "add", "ui");
+    git(directory, "commit", "--quiet", "-m", "baseline");
+    const base = git(directory, "rev-parse", "HEAD");
+
+    writeFileSync(path.join(directory, leaf), "export const size = 2;");
+    git(directory, "commit", "--quiet", "-am", "change renderer leaf");
+    const changed = git(directory, "rev-parse", "HEAD");
+    const opaque = select(directory, {}, { GITHUB_SHA: changed, CI_BASE_SHA: base });
+    expect(opaque.jobs.ui).toBe(true);
+    expect(opaque.jobs.migration).toBe(false);
+    expect(opaque.reasons).toContain("Computed test imports require ui regression");
+
+    const bridge = "ui/scripts/backend.mjs";
+    writeFileSync(
+      path.join(directory, bridge),
+      'export const entry = new URL("../src/roster-manager/model.ts", import.meta.url);'
+    );
+    git(directory, "add", bridge);
+    git(directory, "commit", "--quiet", "-m", "install bridge consumer");
+    const installed = git(directory, "rev-parse", "HEAD");
+    writeFileSync(path.join(directory, leaf), "export const size = 3;");
+    git(directory, "commit", "--quiet", "-am", "change renderer leaf behind bridge");
+    const result = select(
+      directory,
+      {},
+      {
+        GITHUB_SHA: git(directory, "rev-parse", "HEAD"),
+        CI_BASE_SHA: installed
+      }
+    );
+    expect(Object.values(result.jobs)).not.toContain(false);
+    expect(result.reasons).toContain(`Shared or unknown importer: ${bridge}`);
+  });
+  it("keeps a pull request to a release branch comprehensive", () => {
+    const result = select(
+      fixture(),
+      { number: 41, pull_request: { base: { ref: "release/1" }, head: { ref: "feature" } } },
+      { GITHUB_EVENT_NAME: "pull_request", GITHUB_REF: "refs/pull/41/merge" }
+    );
+    expect(Object.values(result.jobs)).not.toContain(false);
+    expect(result.reasons[0]).toContain("Comprehensive");
   });
   it("rejects audit failure in fast feedback when every regression job is unselected", () => {
     const directory = fixture();
@@ -123,7 +251,7 @@ describe("CI selector event and Git integration", () => {
       ...Object.fromEntries(jobs.map((job) => [job, { result: "skipped" }])),
       select: {
         result: "success",
-        outputs: Object.fromEntries(jobs.map((job) => [job, "false"]))
+        outputs: { ...Object.fromEntries(jobs.map((job) => [job, "false"])), scoped: "false" }
       },
       fast: { result: "failure" }
     };
