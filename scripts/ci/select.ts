@@ -10,7 +10,7 @@ import {
   selectChanges,
   type Selection
 } from "./selection.js";
-import { canTraceWindowsImpact, windowsImpact } from "./windows-selection.js";
+import { canTraceWindowsImpact, runtimeSpecifiers, windowsImpact } from "./windows-selection.js";
 
 interface Event {
   number?: number;
@@ -94,11 +94,12 @@ function transitiveImporters(changed: string[]): {
   for (const file of files) {
     const source = readFileSync(file, "utf8");
     const css = file.endsWith(".css");
+    const syntax = css ? undefined : ts.createSourceFile(file, source, ts.ScriptTarget.Latest);
     if (
-      !css &&
+      syntax &&
       /^(src\/|tests\/|ui\/(src|electron|scripts)\/)/.test(file) &&
       source.includes("import") &&
-      hasUntraceableImport(ts.createSourceFile(file, source, ts.ScriptTarget.Latest))
+      hasUntraceableImport(syntax)
     ) {
       if (/\.test\.tsx?$/.test(file) && !file.startsWith("ui/src/")) {
         // Include opaque test consumers when the change can affect production imports.
@@ -114,9 +115,15 @@ function transitiveImporters(changed: string[]): {
           (match) => match[1] ?? match[2] ?? ""
         )
       : ts.preProcessFile(source, true, true).importedFiles.map((imported) => imported.fileName);
+    const runtime = syntax ? runtimeSpecifiers(syntax) : new Set(imports);
     // Electron bridge entry points are read by the build through literal import.meta.url paths.
-    for (const match of source.matchAll(/new URL\(\s*["'](\.[^"']+)["']\s*,\s*import\.meta\.url/g))
-      imports.push(match[1] ?? "");
+    const entries = source.matchAll(/new URL\(\s*["'](\.[^"']+)["']\s*,\s*import\.meta\.url/g);
+    for (const [, entry] of entries) {
+      if (entry) {
+        imports.push(entry);
+        runtime.add(entry);
+      }
+    }
     for (const imported of imports) {
       if (imported.startsWith(".") || css) {
         const resolved = ts.resolveModuleName(imported, path.resolve(file), options, ts.sys, cache)
@@ -127,7 +134,7 @@ function transitiveImporters(changed: string[]): {
         const importers = reverse.get(dependency);
         if (importers) importers.push(file);
         else reverse.set(dependency, [file]);
-        if (trackedFiles.has(dependency)) {
+        if (trackedFiles.has(dependency) && runtime.has(imported)) {
           const importsFromFile = dependencies.get(file);
           if (importsFromFile) importsFromFile.push(dependency);
           else dependencies.set(file, [dependency]);

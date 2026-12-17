@@ -20,6 +20,49 @@ interface Impact {
   reason: string;
 }
 
+export function runtimeSpecifiers(source: ts.SourceFile): Set<string> {
+  const imports = new Set<string>();
+  function visit(node: ts.Node): void {
+    if (ts.isImportDeclaration(node)) {
+      const clause = node.importClause;
+      const bindings = clause?.namedBindings;
+      const namedOnlyTypes =
+        bindings !== undefined &&
+        ts.isNamedImports(bindings) &&
+        bindings.elements.length > 0 &&
+        bindings.elements.every((element) => element.isTypeOnly);
+      if (clause?.phaseModifier !== ts.SyntaxKind.TypeKeyword && (clause?.name || !namedOnlyTypes))
+        addLiteral(node.moduleSpecifier);
+    } else if (ts.isExportDeclaration(node)) {
+      const clause = node.exportClause;
+      const namedOnlyTypes =
+        clause !== undefined &&
+        ts.isNamedExports(clause) &&
+        clause.elements.length > 0 &&
+        clause.elements.every((element) => element.isTypeOnly);
+      if (!node.isTypeOnly && !namedOnlyTypes) addLiteral(node.moduleSpecifier);
+    } else if (
+      ts.isImportEqualsDeclaration(node) &&
+      !node.isTypeOnly &&
+      ts.isExternalModuleReference(node.moduleReference)
+    ) {
+      addLiteral(node.moduleReference.expression);
+    } else if (
+      ts.isCallExpression(node) &&
+      (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+        (ts.isIdentifier(node.expression) && node.expression.text === "require"))
+    ) {
+      addLiteral(node.arguments[0]);
+    }
+    ts.forEachChild(node, visit);
+  }
+  function addLiteral(node: ts.Node | undefined): void {
+    if (node && ts.isStringLiteralLike(node)) imports.add(node.text);
+  }
+  visit(source);
+  return imports;
+}
+
 export function canTraceWindowsImpact(file: string): boolean {
   return sourceFile.test(file) || testFile.test(file) || packagingFile.test(file);
 }
@@ -89,8 +132,8 @@ function readsNativeBoundary(file: string): boolean {
   const source = readFileSync(file, "utf8");
   return (
     windowsBehavior.test(source) ||
-    ts
-      .preProcessFile(source, true, true)
-      .importedFiles.some(({ fileName }) => nativeModule.test(fileName))
+    [...runtimeSpecifiers(ts.createSourceFile(file, source, ts.ScriptTarget.Latest))].some(
+      (specifier) => nativeModule.test(specifier)
+    )
   );
 }

@@ -306,6 +306,30 @@ describe("CI selector event and Git integration", () => {
     expect(result.jobs.windows).toBe(true);
     expect(result.windowsRelated).toEqual([dependentTest]);
   });
+  it("does not treat a renderer test's backend type imports as Windows behavior", () => {
+    const test = "ui/src/dashboard/DashboardPage.test.tsx";
+    const model = "src/reporting/filesystem.ts";
+    const renderer =
+      'import { type File } from "../../../src/reporting/filesystem.js"; export const row: File = { name: "ready" };';
+    const { directory, baseline } = rendererHistory({
+      [test]: renderer,
+      [model]:
+        'import { readFileSync } from "node:fs"; export const read = readFileSync; export interface File { name: string }'
+    });
+    writeFileSync(path.join(directory, test), renderer.replace("ready", "loaded"));
+    git(directory, "commit", "--quiet", "-am", "adjust renderer test");
+    const result = select(
+      directory,
+      {},
+      {
+        GITHUB_SHA: git(directory, "rev-parse", "HEAD"),
+        CI_BASE_SHA: baseline
+      }
+    );
+    expect(result.windowsFull).toBe(false);
+    expect(result.jobs.windows).toBe(false);
+    expect(result.windowsRelated).toEqual([]);
+  });
   it("selects packaging contract tests when the Windows builder changes", () => {
     const packaging = "ui/scripts/package-win.cjs";
     const { directory, baseline } = rendererHistory({ [packaging]: "module.exports = 1;" });
