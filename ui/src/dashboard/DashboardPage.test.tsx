@@ -1433,10 +1433,12 @@ describe("DashboardPage", () => {
     expect(await screen.findByText("1 card loaded")).toBeInTheDocument();
   });
 
-  it("Refresh all calls the preload API", async () => {
+  it("Refresh all calls the preload API after startup", async () => {
+    const startupRefresh = createDeferred<CombinedDashboardResult>();
     const refreshDashboard = vi
       .fn()
-      .mockResolvedValue(createCombinedDashboardResult([createDashboardResult()]));
+      .mockReturnValueOnce(startupRefresh.promise)
+      .mockResolvedValueOnce(createCombinedDashboardResult([createDashboardResult()]));
 
     mockGraiderUI({
       listCourseFolders: vi.fn().mockResolvedValue([COURSE_FOLDER]),
@@ -1444,11 +1446,12 @@ describe("DashboardPage", () => {
     });
     renderWithProviders(<DashboardPage />);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Refresh" }));
+    expect(await screen.findByRole("button", { name: "Refreshing..." })).toBeDisabled();
+    expect(refreshDashboard).toHaveBeenCalledOnce();
+    startupRefresh.resolve(createCombinedDashboardResult([]));
 
-    await waitFor(() => {
-      expect(refreshDashboard).toHaveBeenCalledTimes(1);
-    });
+    fireEvent.click(await screen.findByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(refreshDashboard).toHaveBeenCalledTimes(2));
     expect(await screen.findByText("1 card loaded")).toBeInTheDocument();
   });
 
@@ -2066,6 +2069,7 @@ describe("DashboardPage", () => {
   });
 
   it("shows safe invalid JSON error text", async () => {
+    const startupRefresh = createDeferred<CombinedDashboardResult>();
     const refreshCourseFolder = vi.fn().mockResolvedValue(
       createDashboardResult({
         status: "failure",
@@ -2081,12 +2085,20 @@ describe("DashboardPage", () => {
     );
 
     mockGraiderUI({
+      refreshDashboard: vi.fn(() => startupRefresh.promise),
       listCourseFolders: vi.fn().mockResolvedValue([COURSE_FOLDER]),
       refreshCourseFolder
     });
     renderWithProviders(<DashboardPage />);
 
-    fireEvent.click(await screen.findByRole("button", { name: `Refresh ${COURSE_FOLDER.path}` }));
+    const button = await screen.findByRole("button", { name: `Refresh ${COURSE_FOLDER.path}` });
+    await waitFor(() => expect(button).toBeDisabled());
+    startupRefresh.resolve(createCombinedDashboardResult([]));
+    await waitFor(() => expect(button).toBeEnabled());
+    expect(refreshCourseFolder).not.toHaveBeenCalled();
+
+    fireEvent.click(button);
+    expect(refreshCourseFolder).toHaveBeenCalledExactlyOnceWith(COURSE_FOLDER.id);
 
     expect(
       (await screen.findAllByText("Graider dashboard returned invalid JSON.")).length
