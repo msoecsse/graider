@@ -1,13 +1,14 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { loadGraiderConfig } from "../../../src/config/config-loader.js";
 
 const FIXTURE_ROOT = path.resolve("tests/fixtures/config");
 const ASSIGNMENT_FILE = "terms/27s1/assignments/lab04/assignment.yml";
 const BAD_TERM_ASSIGNMENT_FILE = "terms/badterm/assignments/lab04/assignment.yml";
 const TEMP_FIXTURE_PREFIX = "graider-config-modes-";
+const tempFixtureRoots = new Set<string>();
 const COURSE_FILE = "course.yml";
 const COURSE_GRADING_BLOCK = `grading:
   enabled: true
@@ -34,6 +35,7 @@ const loadTempFixture = (cwd: string, assignmentFile = ASSIGNMENT_FILE) =>
 
 const copyValidFixtureToTemp = (): string => {
   const destinationRoot = fs.mkdtempSync(path.join(os.tmpdir(), TEMP_FIXTURE_PREFIX));
+  tempFixtureRoots.add(destinationRoot);
   fs.cpSync(path.join(FIXTURE_ROOT, "valid-course"), destinationRoot, { recursive: true });
   return destinationRoot;
 };
@@ -95,6 +97,13 @@ const expectTempFailureCode = (cwd: string, code: string) => {
 };
 
 describe("config loading and validation", () => {
+  afterEach(() => {
+    for (const fixtureRoot of tempFixtureRoots) {
+      fs.rmSync(fixtureRoot, { recursive: true, force: true });
+    }
+    tempFixtureRoots.clear();
+  });
+
   it("TC-CONFIG-001 valid course config passes", () => {
     const result = loadFixture("valid-course");
 

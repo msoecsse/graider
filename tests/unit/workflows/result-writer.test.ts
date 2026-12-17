@@ -3,7 +3,7 @@ import { Buffer } from "node:buffer";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { makeTestGitSha } from "../../test-git-sha.js";
 import { renderGradingResultWriterScript } from "../../../src/workflows/result-writer-template.js";
 
@@ -13,6 +13,7 @@ const OUTPUT_FILE = "graider-output/grading-results.json";
 const SUCCESS_EXIT_CODE = 0;
 const SCHEMA_VERSION = 1;
 const VALID_STATUSES = ["passed", "failed", "skipped"] as const;
+const tempRoots = new Set<string>();
 
 interface GradingResult {
   readonly schema_version: number;
@@ -33,7 +34,12 @@ interface GradingEvidenceMetadata {
   readonly checkstyle: { readonly outcome: string };
 }
 
-const createTempRoot = (): string => fs.mkdtempSync(path.join(os.tmpdir(), TEMP_FIXTURE_PREFIX));
+const createTempRoot = (): string => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), TEMP_FIXTURE_PREFIX));
+  tempRoots.add(root);
+
+  return root;
+};
 
 const writeScript = (cwd: string): string => {
   const scriptPath = path.join(cwd, SCRIPT_FILE);
@@ -147,6 +153,13 @@ const expectClassroomWriterOutput = (
 };
 
 describe("Graider grading result writer template", () => {
+  afterEach(() => {
+    for (const root of tempRoots) {
+      fs.rmSync(root, { recursive: true, force: true });
+      tempRoots.delete(root);
+    }
+  });
+
   it("maps success/success to overall passed", () => {
     expectWriterOutput(["CheckStyle=success", "Unit Tests=success"], {
       status: "passed",
