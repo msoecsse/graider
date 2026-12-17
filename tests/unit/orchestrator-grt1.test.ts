@@ -1,3 +1,4 @@
+// CI policy benchmark: select the existing subprocess and filesystem assertions.
 /** Standalone transport tests; no VM, credentials, source capture or runner authority. */
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
