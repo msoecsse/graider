@@ -257,6 +257,8 @@ jobs:
       - name: Preserve repository line endings
         run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
       - uses: ./.github/actions/ci-setup
         with:
           architecture: ${{ matrix.architecture || 'x64' }}
@@ -274,6 +276,43 @@ jobs:
       - name: Diagnose standalone GRT1 receiver timings for issue 74
         if: ${{ always() }}
         run: npx vitest run --maxWorkers=2 --silent=false tests/unit/orchestrator-grt1.test.ts
+      - name: Compare selector fixtures under Windows root-suite load
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        run: |
+          node --input-type=module <<'JS'
+          import { execFileSync, spawnSync } from 'node:child_process';
+          import { readFileSync, writeFileSync } from 'node:fs';
+          import { performance } from 'node:perf_hooks';
+          import { stripVTControlCharacters } from 'node:util';
+
+          const SELECTOR_TEST = 'tests/unit/ci-runner.test.ts';
+          const BASELINE = 'e09941f3354b6e7728d5313132259e11d524d7e2';
+          const ROOT_SUITE_WORKERS = '2';
+          const ROOT_SUITE_LOG_LIMIT = 16 * 1024 * 1024;
+          const selectorLines = /follows transitive renderer imports|fails full when a (?:native importer|computed renderer import)|\bTest Files\b|\bTests\b|\bDuration\b|^ FAIL /u;
+
+          function measure(label) {
+            const started = performance.now();
+            const run = spawnSync(process.execPath, [
+              './node_modules/vitest/vitest.mjs', 'run', `--maxWorkers=${ROOT_SUITE_WORKERS}`, '--reporter=verbose'
+            ], { encoding: 'utf8', maxBuffer: ROOT_SUITE_LOG_LIMIT });
+            if (run.error) throw new Error(`${label} Vitest could not complete: ${run.error.code}`);
+            const lines = stripVTControlCharacters(run.stdout).split(/\r?\n/u);
+            const testLines = lines.filter((line) => selectorLines.test(line));
+            for (const line of testLines) console.log(`${label} ${line.trim()}`);
+            console.log(`${label} root suite elapsed: ${Math.round(performance.now()-started)}ms; exit ${run.status}`);
+            return run.status;
+          }
+
+          const revised = readFileSync(SELECTOR_TEST);
+          try {
+            writeFileSync(SELECTOR_TEST, execFileSync('git', ['show', `${BASELINE}:${SELECTOR_TEST}`]));
+            measure('combined fixture');
+          } finally {
+            writeFileSync(SELECTOR_TEST, revised);
+          }
+          process.exitCode = measure('independent fixtures') ?? 1;
+          JS
       - name: Job duration summary
         if: ${{ always() }}
         shell: bash
