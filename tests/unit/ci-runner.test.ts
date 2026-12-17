@@ -52,6 +52,29 @@ function git(directory: string, ...args: string[]): string {
     { cwd: directory, encoding: "utf8" }
   ).trim();
 }
+const rendererModel = "ui/src/roster-manager/model.ts";
+const migrationReview = "ui/src/migration-review/review.ts";
+
+function rendererHistory(additionalSources: Record<string, string> = {}) {
+  const directory = fixture();
+  git(directory, "init", "--quiet");
+  const sources = {
+    [rendererModel]: "export const value = 1;",
+    "ui/src/roster-manager/adapter.ts": 'export { value } from "./model";',
+    [migrationReview]:
+      'import { value } from "../roster-manager/adapter"; export const review = value;',
+    ...additionalSources
+  };
+  for (const [file, source] of Object.entries(sources)) {
+    const location = path.join(directory, file);
+    mkdirSync(path.dirname(location), { recursive: true });
+    writeFileSync(location, source);
+  }
+  git(directory, "add", "ui");
+  git(directory, "commit", "--quiet", "-m", "baseline");
+  return { directory, baseline: git(directory, "rev-parse", "HEAD") };
+}
+
 afterEach(() => {
   for (const directory of directories.splice(0))
     rmSync(directory, { recursive: true, force: true });
@@ -248,70 +271,55 @@ describe("CI selector event and Git integration", () => {
     ).toMatch(/Change detection failed/);
   });
   it("follows transitive renderer imports and compares all unvalidated pushes", () => {
-    const directory = fixture();
-    git(directory, "init", "--quiet");
-    const leaf = "ui/src/roster-manager/model.ts";
-    const intermediate = "ui/src/roster-manager/adapter.ts";
-    const migration = "ui/src/migration-review/review.ts";
-    for (const [file, source] of [
-      [leaf, "export const value = 1;"],
-      [intermediate, 'export { value } from "./model";'],
-      [migration, 'import { value } from "../roster-manager/adapter"; export const review = value;']
-    ]) {
-      if (!file || !source) throw new Error("Invalid fixture");
-      mkdirSync(path.dirname(path.join(directory, file)), { recursive: true });
-      writeFileSync(path.join(directory, file), source);
-    }
-    git(directory, "add", "ui");
-    git(directory, "commit", "--quiet", "-m", "baseline");
-    const baseline = git(directory, "rev-parse", "HEAD");
-    writeFileSync(path.join(directory, leaf), "export const value = 2;");
-    git(directory, "add", "ui");
-    git(directory, "commit", "--quiet", "-m", "unvalidated source");
+    const { directory, baseline } = rendererHistory();
+    writeFileSync(path.join(directory, rendererModel), "export const value = 2;");
+    git(directory, "commit", "--quiet", "-am", "unvalidated source");
+    const previousPush = git(directory, "rev-parse", "HEAD");
     writeFileSync(path.join(directory, "README.md"), "docs followup");
     git(directory, "add", "README.md");
     git(directory, "commit", "--quiet", "-m", "later docs push");
     const head = git(directory, "rev-parse", "HEAD");
     const result = select(
       directory,
-      { before: git(directory, "rev-parse", "HEAD^") },
+      { before: previousPush },
       { GITHUB_SHA: head, CI_BASE_SHA: baseline }
     );
     expect(result.jobs.migration).toBe(true);
-    expect(result.reasons).toContain(`Native migration/authority boundary: ${migration}`);
-    expect(result.related).toContain(leaf);
+    expect(result.reasons).toContain(`Native migration/authority boundary: ${migrationReview}`);
+    expect(result.related).toContain(rendererModel);
     expect(readFileSync(path.join(directory, "outputs"), "utf8")).toContain("migration=true");
     expect(readFileSync(path.join(directory, "summary"), "utf8")).toContain(
       "Native migration/authority boundary"
     );
-    mkdirSync(path.join(directory, "ui/electron"), { recursive: true });
-    writeFileSync(
-      path.join(directory, "ui/electron/unknown.ts"),
-      'export { value } from "../src/roster-manager/model";'
-    );
-    git(directory, "add", "ui/electron");
-    git(directory, "commit", "--quiet", "-m", "cross-boundary importer");
-    const unsafe = select(
-      directory,
-      {},
-      { GITHUB_SHA: git(directory, "rev-parse", "HEAD"), CI_BASE_SHA: baseline }
-    );
-    expect(Object.values(unsafe.jobs)).not.toContain(false);
-    writeFileSync(
-      path.join(directory, "ui/src/roster-manager/dynamic.ts"),
-      'const target = "../migration-review/review"; export const lazy = () => import(target);'
-    );
-    git(directory, "add", "ui/src");
-    git(directory, "commit", "--quiet", "-m", "untraceable renderer dependency");
-    const computed = select(
+  });
+
+  it.each([
+    {
+      kind: "a native importer",
+      file: "ui/electron/unknown.ts",
+      source: 'export { value } from "../src/roster-manager/model";',
+      reason: "Shared or unknown importer: ui/electron/unknown.ts"
+    },
+    {
+      kind: "a computed renderer import",
+      file: "ui/src/roster-manager/dynamic.ts",
+      source:
+        'const target = "../migration-review/review"; export const lazy = () => import(target);',
+      reason: "Untraceable renderer import"
+    }
+  ])("fails full when $kind makes renderer impact uncertain", ({ file, source, reason }) => {
+    const { directory, baseline } = rendererHistory({ [file]: source });
+    writeFileSync(path.join(directory, rendererModel), "export const value = 2;");
+    git(directory, "commit", "--quiet", "-am", "renderer change");
+    const result = select(
       directory,
       {},
       {
         GITHUB_SHA: git(directory, "rev-parse", "HEAD"),
-        CI_BASE_SHA: git(directory, "rev-parse", "HEAD^")
+        CI_BASE_SHA: baseline
       }
     );
-    expect(Object.values(computed.jobs)).not.toContain(false);
-    expect(computed.reasons[0]).toContain("Untraceable renderer import");
+    expect(Object.values(result.jobs)).not.toContain(false);
+    expect(result.reasons.join("\n")).toContain(reason);
   });
 });
