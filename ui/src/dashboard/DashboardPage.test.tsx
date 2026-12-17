@@ -1,3 +1,4 @@
+// CI policy benchmark: run the unchanged Dashboard Page assertions.
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { renderAtRoute, renderWithProviders } from "../test/routeTestUtils";
