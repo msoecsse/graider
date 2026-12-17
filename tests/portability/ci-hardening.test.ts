@@ -95,6 +95,18 @@ describe("CI and dependency hardening", () => {
     expect(benchmark?.["continue-on-error"]).toBeUndefined();
   });
 
+  it("runs the native authoritative CLI refusal check without competing test files", () => {
+    const workflow = parse(fs.readFileSync(CI_WORKFLOW_PATH, "utf8")) as ValidationWorkflow;
+    const refusalFile = "tests/cli/legacy-mutation-boundary.test.ts";
+    const applySteps = workflow.jobs.apply?.steps ?? [];
+    const refusalRuns = applySteps.filter((step) => step.run?.includes(refusalFile));
+    expect(refusalRuns).toHaveLength(1);
+    const [refusal] = refusalRuns;
+    expect(refusal?.run?.match(/\S+\.test\.tsx?\b/gu)).toEqual([refusalFile]);
+    expect(refusal?.if).toBe("${{ !cancelled() && steps.apply_root.outcome != 'skipped' }}");
+    expect(refusal?.["continue-on-error"]).toBeUndefined();
+  });
+
   it("defines normal and gated-live npm scripts", () => {
     const packageJson = readPackageJson();
 
