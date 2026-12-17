@@ -1412,19 +1412,24 @@ describe("DashboardPage", () => {
   });
 
   it("clicking folder Refresh calls the preload API and shows success", async () => {
+    const startupRefresh = createDeferred<CombinedDashboardResult>();
     const refreshCourseFolder = vi.fn().mockResolvedValue(createDashboardResult());
 
     mockGraiderUI({
+      refreshDashboard: vi.fn(() => startupRefresh.promise),
       listCourseFolders: vi.fn().mockResolvedValue([COURSE_FOLDER]),
       refreshCourseFolder
     });
     renderWithProviders(<DashboardPage />);
 
-    fireEvent.click(await screen.findByRole("button", { name: `Refresh ${COURSE_FOLDER.path}` }));
+    const button = await screen.findByRole("button", { name: `Refresh ${COURSE_FOLDER.path}` });
+    await waitFor(() => expect(button).toBeDisabled());
+    startupRefresh.resolve(createCombinedDashboardResult([]));
+    await waitFor(() => expect(button).toBeEnabled());
+    expect(refreshCourseFolder).not.toHaveBeenCalled();
 
-    await waitFor(() => {
-      expect(refreshCourseFolder).toHaveBeenCalledWith(COURSE_FOLDER.id);
-    });
+    fireEvent.click(button);
+    expect(refreshCourseFolder).toHaveBeenCalledExactlyOnceWith(COURSE_FOLDER.id);
     expect(await screen.findByText("1 card loaded")).toBeInTheDocument();
   });
 
