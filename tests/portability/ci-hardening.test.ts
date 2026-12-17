@@ -115,6 +115,9 @@ describe("CI and dependency hardening", () => {
     const grt1Runs = safetySteps.filter((step) => step.run?.includes(grt1File));
     expect(grt1Runs).toHaveLength(2);
     const [standalone, combined] = grt1Runs;
+    const nativeWrapper = "node --import tsx scripts/ci/focused.ts --native ";
+    expect(standalone?.run?.startsWith(nativeWrapper)).toBe(true);
+    expect(combined?.run?.startsWith(nativeWrapper)).toBe(true);
     expect(standalone?.run?.match(/\S+\.test\.tsx?\b/gu)).toEqual([grt1File]);
     expect(standalone?.if).toBe("${{ always() }}");
     expect(safetySteps.some((step) => step.id === "review_import_ui")).toBe(true);

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { readFileSync } from "node:fs";
+import { matchingNativeTests, nativeJobsForTests } from "../../scripts/ci/native-tests.js";
 import {
   fullSelection,
   gateFailures,
@@ -61,6 +62,71 @@ describe("conservative CI selection", () => {
       ]
     ).toBe(true);
   });
+  it("limits a development PR to its independent backend and mandatory native suites", () => {
+    const file = "src/planning/operation-ordering.ts";
+    const result = selectChanges(
+      [{ status: "M", path: file }],
+      ["tests/unit/planning/operation-ordering.test.ts"],
+      true
+    );
+    expect(result.related).toEqual(["tests/unit/planning/operation-ordering.test.ts"]);
+    expect(nativeJobsForTests(result.related)).toEqual(["apply"]);
+    expect(result.jobs).toEqual({
+      root: false,
+      ui: false,
+      gui: false,
+      apply: false,
+      grading: false,
+      safety: true,
+      signing: true,
+      migration: false
+    });
+    expect(selectChanges([{ status: "M", path: file }]).jobs).toEqual(fullSelection("push").jobs);
+  });
+  it("runs native security and signing on a documentation-only development PR", () => {
+    const result = selectChanges([{ status: "M", path: "README.md" }], [], true);
+    expect(REGRESSION_JOBS.filter((job) => result.jobs[job])).toEqual(["safety", "signing"]);
+  });
+  it("adds root regression for CLI consumers and runs cross-project tests directly", () => {
+    const result = selectChanges(
+      [{ status: "M", path: "src/grade-preview/grade-preview-models.ts" }],
+      [
+        "src/cli/commands/assignment.command.ts",
+        "ui/src/grade-preview/GradePreviewPage.tsx",
+        "ui/src/grade-preview/GradePreviewPage.test.tsx"
+      ],
+      true
+    );
+    expect(result.jobs.root).toBe(true);
+    expect(result.jobs.grading).toBe(false);
+    expect(result.jobs.ui).toBe(false);
+    expect(result.related).toContain("ui/src/grade-preview/GradePreviewPage.test.tsx");
+  });
+  it("fails full for a changed backend with an unknown or generated bridge consumer", () => {
+    const change = { status: "M", path: "src/reporting/report-writer.ts" };
+    for (const consumer of ["ui/electron/reportService.ts", "ui/scripts/build-template-sync.mjs"])
+      expect(selectChanges([change], [consumer], true).jobs).toEqual(fullSelection("bridge").jobs);
+  });
+  it("keeps dashboard page checks focused and routes context tests to their exact native suite", () => {
+    const pageTest = "ui/src/dashboard/DashboardPage.test.tsx";
+    const contextTest = "ui/src/dashboard/DashboardDataContext.test.tsx";
+    expect(nativeJobsForTests([pageTest])).toEqual([]);
+    expect(nativeJobsForTests([contextTest])).toEqual(["grading"]);
+    expect(
+      matchingNativeTests([pageTest, contextTest], "ui", [
+        "src/dashboard/DashboardDataContext.test.tsx",
+        "electron/gradingLocalPerformance.integration.test.ts"
+      ])
+    ).toEqual(["src/dashboard/DashboardDataContext.test.tsx"]);
+  });
+  it("routes exact native Apply, migration and orchestrator tests to their declared suites", () => {
+    expect(nativeJobsForTests(["ui/src/apply-preview/ApplyPreviewPage.test.tsx"])).toEqual([
+      "apply"
+    ]);
+    expect(nativeJobsForTests(["tests/cli/legacy-mutation-boundary.test.ts"])).toEqual(["apply"]);
+    expect(nativeJobsForTests(["tests/unit/migration/course.test.ts"])).toEqual(["migration"]);
+    expect(nativeJobsForTests(["tests/unit/orchestrator-grt1.test.ts"])).toEqual(["safety"]);
+  });
   it("includes transitive cross-feature importer domains", () => {
     expect(
       selectChanges(
@@ -91,7 +157,10 @@ describe("conservative CI selection", () => {
 });
 
 describe("required CI gate", () => {
-  const selected = Object.fromEntries(REGRESSION_JOBS.map((job) => [job, "true"]));
+  const selected = {
+    ...Object.fromEntries(REGRESSION_JOBS.map((job) => [job, "true"])),
+    scoped: "false"
+  };
   const successful = Object.fromEntries(
     ["select", "fast", ...REGRESSION_JOBS].map((job) => [job, { result: "success" }])
   );
@@ -122,6 +191,7 @@ describe("required CI gate", () => {
     const outputs = Object.fromEntries(
       Object.entries(selection.jobs).map(([job, value]) => [job, String(value)])
     );
+    outputs.scoped = "false";
     const results = {
       ...Object.fromEntries(REGRESSION_JOBS.map((job) => [job, { result: "skipped" }])),
       select: { result: "success" },
@@ -131,6 +201,14 @@ describe("required CI gate", () => {
     for (const result of ["failure", "cancelled", "skipped"]) {
       expect(gateFailures(outputs, { ...results, fast: { result } })).toEqual([`fast: ${result}`]);
     }
+  });
+  it("rejects a missing selection mode or a scoped PR without mandatory native security", () => {
+    expect(gateFailures({ ...selected, scoped: "" }, successful)).toContain(
+      "scoped: invalid selection"
+    );
+    expect(gateFailures({ ...selected, scoped: "true", safety: "false" }, successful)).toContain(
+      "safety: mandatory for scoped PRs"
+    );
   });
   it("rejects a failed selector or missing fast path", () => {
     expect(gateFailures(selected, { ...successful, select: { result: "failure" } })).toContain(
@@ -143,18 +221,36 @@ describe("required CI gate", () => {
   it("wires every optional job into the always-run gate without workflow path filters", () => {
     const workflow = parse(readFileSync(".github/workflows/ci.yml", "utf8")) as {
       on: { push: Record<string, unknown>; pull_request: unknown; workflow_dispatch: unknown };
-      jobs: Record<string, { needs?: string[]; if?: string; steps?: { run?: string }[] }>;
+      jobs: Record<
+        string,
+        { needs?: string[]; if?: string; steps?: { name?: string; run?: string }[] }
+      >;
     };
     expect(workflow.on.push.paths).toBeUndefined();
     expect(workflow.on.workflow_dispatch).toBeDefined();
     expect(workflow.jobs.required?.if).toBe("${{ always() }}");
     expect(workflow.jobs.fast?.if).toBeUndefined();
+    expect(workflow.jobs.fast?.steps).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: "Mandatory dependency security audit",
+          run: "npm run audit",
+          if: "${{ always() }}"
+        })
+      ])
+    );
     expect(
       workflow.jobs.fast?.steps?.some((step) => step.run?.includes("tests/architecture"))
     ).toBe(true);
     expect(
       workflow.jobs.fast?.steps?.some((step) => step.run?.includes("src/security-boundary.test.ts"))
     ).toBe(true);
+    const nativeSecurity = workflow.jobs.safety?.steps?.find(
+      (step) => step.name === "Mandatory native credential and IPC mutation checks"
+    );
+    expect(nativeSecurity?.run).toContain(
+      "electron/assignmentApplyRunner.test.ts electron/tokenResolver.test.ts electron/managedCourseMutationGuard.test.ts"
+    );
     expect(workflow.jobs.required?.needs).toEqual(
       expect.arrayContaining(["select", "fast", ...REGRESSION_JOBS])
     );
