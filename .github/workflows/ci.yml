@@ -200,7 +200,11 @@ jobs:
           name: ci-selection
           path: ${{ runner.temp }}/ci-selection
       - name: Apply latency, ordering, diagnostics, OAuth and recovery regressions
-        run: node --import tsx scripts/ci/focused.ts --native --maxWorkers=2 tests/performance tests/unit/planning tests/unit/github tests/unit/github-readiness-validation.test.ts tests/unit/workflows/managed-workflow-deployment.test.ts tests/unit/groups/group-target-executor.test.ts tests/cli/apply.test.ts tests/cli/assignment-apply.test.ts tests/cli/gui-assignment-apply.test.ts tests/cli/legacy-mutation-boundary.test.ts tests/unit/execution/authoritative-legacy-course.test.ts tests/recovery/apply-recovery.test.ts tests/architecture/github-host-boundary.test.ts
+        id: apply_root
+        run: node --import tsx scripts/ci/focused.ts --native --maxWorkers=2 tests/performance tests/unit/planning tests/unit/github tests/unit/github-readiness-validation.test.ts tests/unit/workflows/managed-workflow-deployment.test.ts tests/unit/groups/group-target-executor.test.ts tests/cli/apply.test.ts tests/cli/assignment-apply.test.ts tests/cli/gui-assignment-apply.test.ts tests/unit/execution/authoritative-legacy-course.test.ts tests/recovery/apply-recovery.test.ts tests/architecture/github-host-boundary.test.ts
+      - name: Test the authoritative CLI refusal envelope
+        if: ${{ !cancelled() && steps.apply_root.outcome != 'skipped' }}
+        run: node --import tsx scripts/ci/focused.ts --native --maxWorkers=1 tests/cli/legacy-mutation-boundary.test.ts
       - name: Immediate Apply outcome and reconciliation regressions
         working-directory: ui
         run: node --import tsx ../scripts/ci/focused.ts --native --maxWorkers=2 src/apply-preview

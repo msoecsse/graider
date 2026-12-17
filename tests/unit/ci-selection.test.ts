@@ -123,6 +123,7 @@ describe("conservative CI selection", () => {
     expect(nativeJobsForTests(["ui/src/apply-preview/ApplyPreviewPage.test.tsx"])).toEqual([
       "apply"
     ]);
+    expect(nativeJobsForTests(["tests/cli/legacy-mutation-boundary.test.ts"])).toEqual(["apply"]);
     expect(nativeJobsForTests(["tests/unit/migration/course.test.ts"])).toEqual(["migration"]);
     expect(nativeJobsForTests(["tests/unit/orchestrator-grt1.test.ts"])).toEqual(["safety"]);
   });
