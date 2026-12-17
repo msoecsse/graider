@@ -1,3 +1,4 @@
+// CI policy benchmark: run the unchanged shared Data Table assertions.
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { DataTable, type DataTableColumn } from "./DataTable";
