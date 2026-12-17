@@ -39,6 +39,7 @@ interface ValidationWorkflow {
       "continue-on-error"?: boolean;
       steps: {
         name?: string;
+        id?: string;
         run?: string;
         uses?: string;
         if?: string;
@@ -105,6 +106,28 @@ describe("CI and dependency hardening", () => {
     expect(refusal?.run?.match(/\S+\.test\.tsx?\b/gu)).toEqual([refusalFile]);
     expect(refusal?.if).toBe("${{ !cancelled() && steps.apply_root.outcome != 'skipped' }}");
     expect(refusal?.["continue-on-error"]).toBeUndefined();
+  });
+
+  it("starts GRT1 in a standalone run before the complete native orchestrator group", () => {
+    const workflow = parse(fs.readFileSync(CI_WORKFLOW_PATH, "utf8")) as ValidationWorkflow;
+    const safetySteps = workflow.jobs.safety?.steps ?? [];
+    const grt1File = "tests/unit/orchestrator-grt1.test.ts";
+    const grt1Runs = safetySteps.filter((step) => step.run?.includes(grt1File));
+    expect(grt1Runs).toHaveLength(2);
+    const [standalone, combined] = grt1Runs;
+    expect(standalone?.run?.match(/\S+\.test\.tsx?\b/gu)).toEqual([grt1File]);
+    expect(standalone?.if).toBe("${{ always() }}");
+    expect(safetySteps.some((step) => step.id === "review_import_ui")).toBe(true);
+    expect(combined?.run?.match(/\S+\.test\.tsx?\b/gu)).toEqual([
+      "tests/unit/orchestrator.test.ts",
+      grt1File,
+      "tests/unit/orchestrator-grt1-watchdog.test.ts",
+      "tests/unit/orchestrator-grt1-checkout.test.ts",
+      "tests/unit/orchestrator-baseline.test.ts"
+    ]);
+    expect(combined?.if).toBe("${{ !cancelled() && steps.review_import_ui.outcome == 'success' }}");
+    expect(standalone?.["continue-on-error"]).toBeUndefined();
+    expect(combined?.["continue-on-error"]).toBeUndefined();
   });
 
   it("defines normal and gated-live npm scripts", () => {
