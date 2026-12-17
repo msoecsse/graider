@@ -269,6 +269,11 @@ jobs:
       - name: Test Review Import main-process validation and preview
         working-directory: ui
         run: npx vitest run --maxWorkers=2 electron/reviewImportService.test.ts electron/reviewImportSynchronization.integration.test.ts src/review-import/ReviewImportWorkflow.test.tsx
+      - name: Measure first GRT1 launch in isolation before the Windows group
+        if: ${{ runner.os == 'Windows' }}
+        env:
+          GRAIDER_GRT1_PROFILE: "1"
+        run: npx vitest run --maxWorkers=2 --silent=false tests/unit/orchestrator-grt1.test.ts
       - name: Test serial issue orchestrator process and recovery safeguards
         env:
           GRAIDER_GRT1_PROFILE: ${{ runner.os == 'Windows' && '1' || '0' }}
